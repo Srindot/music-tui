@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- Rosé Pine: base background, visualiser bars in pine, foam, iris, rose -->
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="#191724"/>
+  <rect x="12" y="34" width="7" height="18" rx="2" fill="#31748f"/>
+  <rect x="23" y="22" width="7" height="30" rx="2" fill="#9ccfd8"/>
+  <rect x="34" y="14" width="7" height="38" rx="2" fill="#c4a7e7"/>
+  <rect x="45" y="28" width="7" height="24" rx="2" fill="#ebbcba"/>
+</svg>

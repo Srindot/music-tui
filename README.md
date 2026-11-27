@@ -1,0 +1,104 @@
+<div align="center">
+
+<img src="assets/music-tui.svg" width="80" alt="">
+
+# music-tui
+
+**YouTube Music in your terminal**: album covers, synced lyrics, playlists, vim keys and cava-style bars, in Rosé Pine colours.
+
+</div>
+
+## Features
+
+- **Search as you type**: songs, artists, albums, videos and playlists at once, in sections, in about half a second (`tab` narrows it to one kind)
+- **spotify-tui layout**: a sidebar with your playlists, a large Now Playing with the album cover, and Up Next
+- **Animated background**: [asciify's Swell](https://asciify.org/backgrounds?bg=swell), a dot grid rolling in slow waves
+- **Synced lyrics** (`L`), from [LRCLIB](https://lrclib.net)
+- **Visualiser**: solid bars in Rosé Pine colours, fading as they rise; it follows only its own sound, not your browser's
+- **Playlists on your YouTube Music account** (optional login), so they're on your phone too, in YouTube Music or Metrolist
+- **Liked Songs** (`f`), queue, radio (songs like this one) and autoplay
+- **vim keys** and Rosé Pine colours, over your terminal's (see-through) background
+- Songs start almost at once: their audio is found ahead of time
+
+## Installation
+
+You need **Go**, **mpv** and **yt-dlp**. The visualiser uses `parec`, which comes with PulseAudio and PipeWire.
+
+```bash
+sudo apt install golang mpv        # Debian / Ubuntu; yt-dlp: see below
+git clone https://github.com/Srindot/music-tui
+cd music-tui
+make install
+```
+
+This puts `music-tui` in `~/.local/bin` and adds **Music TUI** to your app menu and rofi.
+Remove it with `make uninstall`.
+
+**yt-dlp** must be a recent version: distribution packages are often too old for YouTube.
+Install it with `pipx install yt-dlp`, or download it from the [yt-dlp releases page](https://github.com/yt-dlp/yt-dlp/releases).
+If songs stop playing one day, update it with `pipx upgrade yt-dlp` (or `yt-dlp -U`).
+
+## Usage
+
+```bash
+music-tui
+```
+
+It opens on the search prompt: type a song, press `enter`, pick one and press `enter` again.
+
+| Key | What it does |
+|---|---|
+| `/` | search: results show as you type · `↑` `↓` pick · `enter` play / open · `tab` all, songs, videos, albums, artists, playlists |
+| `j` `k` | down / up |
+| `h` `l` · `tab` | sidebar / page |
+| `enter` | play (the rest of the list plays after it) |
+| `space` | pause / resume |
+| `n` `p` | next / previous song |
+| `]` `[` · `}` `{` | forward / back 10 s · 1 min |
+| `+` `-` | volume |
+| `e` `A` | add the song / the whole list to the queue |
+| `r` | songs like this one |
+| `L` | lyrics |
+| `f` · `F` | like the song · like the one playing (Liked Songs; on your account when logged in) |
+| `a` `s` · `S` · `N` | add the song / the list to a playlist (type to find one, or a new name) · new playlist |
+| `d` · `J` `K` · `D` | in the queue: remove · move · clear |
+| `1`–`6` | Now Playing, Search, Liked Songs, Queue, Radio, History |
+| `?` | every key |
+| `q` | quit |
+
+Options: `--volume 70`, `--solid` (paint Rosé Pine's background), `--no-covers`, `--no-background`, `--no-visualizer`, `--yt-dlp /path/to/yt-dlp`.
+Highlights use colour and bars, never a background, so a see-through terminal stays see-through.
+Playlists, liked songs and history are kept in `~/.local/share/music-tui/`.
+
+## Your YouTube Music account (optional)
+
+Without an account, playlists are kept on this computer. To keep them on your YouTube Music
+account instead, so your phone's apps (YouTube Music, Metrolist) show them, log in once:
+
+```bash
+music-tui login vivaldi     # or firefox, chrome, chromium, brave, edge…
+```
+
+Log in to music.youtube.com in that browser first. yt-dlp copies the browser's YouTube login
+into `~/.config/music-tui/cookies.txt` (readable only by you; only YouTube's cookies are kept).
+Your playlists then show in the library with a YouTube icon, and making, adding, removing,
+reordering, renaming and deleting happen on your account. New playlists are private.
+
+Likes are kept three ways, so none is lost: on the screen, in a copy on this computer
+(`liked.json`, the next session starts with it) and on YouTube. If YouTube can't be reached,
+or you aren't logged in, the like waits in `liked-pending.json` and goes up to your account
+the next time the app can reach it, so likes made before logging in end up in Metrolist too.
+
+YouTube renews browser cookies now and then, which makes the saved login stale. The app checks
+it at start and, if YouTube rejects it, reads the browser again (the one you used with
+`music-tui login`). If that fails too, you'll see "YouTube login expired" and just run
+`music-tui login BROWSER` again.
+
+`music-tui logout` deletes the saved login. Logging out of YouTube in the browser ends it too.
+This uses YouTube Music's website API the way the site itself does; it isn't an official API,
+so YouTube may change it.
+
+## Credits
+
+Songs are found by [yt-dlp](https://github.com/yt-dlp/yt-dlp) and played by [mpv](https://mpv.io).
+Built with [Bubble Tea](https://github.com/charmbracelet/bubbletea). Colours by [Rosé Pine](https://rosepinetheme.com).
