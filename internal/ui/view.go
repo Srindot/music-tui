@@ -190,7 +190,7 @@ var helpKeys = [][2]string{
 	{"P", "shuffle-play the whole list"},
 	{"N", "new playlist"},
 	{"v", "in History: this device / everything the account played (Metrolist too)"},
-	{"v", "in a YouTube playlist: songs suggested for it (a adds one)"},
+	{"v · R", "in a YouTube playlist: songs suggested for it (a adds one) · get new ones"},
 	{"d · J K", "remove · move (queue, playlist, liked)"},
 	{"R · D", "in the sidebar: rename · delete a playlist"},
 	{"", ""},
@@ -347,7 +347,7 @@ func (m Model) keyHints() string {
 			keys = [][2]string{{"enter", "play"}, {"f", "like"}, {"a", "playlist"}, {"e", "queue"}, {"r", "radio"}, {"/", "search again"}}
 		}
 	case m.suggesting():
-		keys = [][2]string{{"a", "add to a playlist"}, {"enter", "play"}, {"e", "queue"}, {"f", "like"}, {"v · esc", "back to the playlist"}}
+		keys = [][2]string{{"a", "add to a playlist"}, {"enter", "play"}, {"e", "queue"}, {"f", "like"}, {"R", "refresh"}, {"v · esc", "back to the playlist"}}
 	default:
 		keys = [][2]string{{"enter", "play"}, {"f", "like"}, {"a", "playlist"}, {"e", "queue"}, {"r", "radio"}}
 		if m.section == secHistory && m.opt.Account != nil {

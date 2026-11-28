@@ -753,6 +753,14 @@ func (m Model) handleListKey(key string) (tea.Model, tea.Cmd) {
 	case "h", "left", "backspace":
 		m.focus = focusLibrary
 		m.suggestOf = ""
+	case "R":
+		if m.suggesting() { // new suggestions from YouTube
+			p := m.playlist()
+			m.pls[p].Suggests = false
+			m.cursor[m.section], m.offset[m.section] = 0, 0
+			m.setNotice("finding new suggestions…")
+			return m, m.fetchSuggestions(m.pls[p].ID)
+		}
 	case "v":
 		if m.section == secHistory {
 			return m.toggleHistory()

@@ -72,9 +72,9 @@ func (m Model) renderStats(w, rows int) []string {
 	return lines
 }
 
-// heat is the colour of a day's plays, dark to bright: Rosé Pine's overlay,
-// pine, foam, iris and rose.
-var heat = []lipgloss.Color{cOverlay, cPine, cFoam, cIris, cRose}
+// heat is the colour of a day's plays: grey for none, then Rosé Pine's pine,
+// foam, iris and love as the day gets busier.
+var heat = []lipgloss.Color{cHighHi, cPine, cFoam, cIris, cLove}
 
 // heatmap draws the plays of the last months as GitHub does: a column a
 // week, a row a weekday, the brighter the more songs.

@@ -58,7 +58,7 @@ It opens on an empty Now Playing; press `s` for Search and `/` to type: type a s
 | `]` `[` · `}` `{` | forward / back 10 s · 1 min |
 | `+` `-` | volume |
 | `e` `A` | add the song / the whole list to the queue |
-| `v` | in a YouTube playlist: songs YouTube suggests for it (`a` adds one) |
+| `v` `R` | in a YouTube playlist: songs YouTube suggests for it (`a` adds one) · `R` gets new ones |
 | `w` | volume levelling (loud and quiet songs play equally loud) |
 | `v` | in History: switch to everything the account played, Metrolist included |
 | `7` | Stats: a GitHub-style listening heatmap (Rosé Pine colours), streaks, most played songs and artists |

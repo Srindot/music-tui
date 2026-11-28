@@ -206,3 +206,17 @@ func TestAccountHistory(t *testing.T) {
 		t.Fatal("v should go back")
 	}
 }
+
+// R in the suggestions asks YouTube for new ones.
+func TestRefreshSuggestions(t *testing.T) {
+	m, _ := accountSetup(t)
+	m = keys(m, "esc", "h", "G", "l", "v")
+	m.pls[0].Suggested = tracks("old", 1) // as if these were shown before
+	m = keys(m, "R")
+	if len(m.pls[0].Suggested) != 3 || m.pls[0].Suggested[0].ID == tracks("old", 1)[0].ID {
+		t.Fatalf("not refreshed: %+v", m.pls[0].Suggested)
+	}
+	if !m.suggesting() {
+		t.Fatal("should stay in the suggestions")
+	}
+}
