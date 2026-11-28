@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -20,12 +21,14 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/Srindot/music-tui/internal/lyrics"
+	"github.com/Srindot/music-tui/internal/mpris"
 	"github.com/Srindot/music-tui/internal/netx"
 	"github.com/Srindot/music-tui/internal/player"
 	"github.com/Srindot/music-tui/internal/termimg"
 	"github.com/Srindot/music-tui/internal/ui"
 	"github.com/Srindot/music-tui/internal/viz"
 	"github.com/Srindot/music-tui/internal/yt"
+	"github.com/Srindot/music-tui/internal/ytlogin"
 )
 
 func main() {
@@ -58,6 +61,17 @@ func run() error {
 		return errors.New("yt-dlp isn't installed (or pass --yt-dlp /path/to/yt-dlp)")
 	}
 
+	// check the YouTube login while mpv starts (a stale one takes a few seconds)
+	type openedAccount struct {
+		account *yt.Account
+		notice  string
+	}
+	accountReady := make(chan openedAccount, 1)
+	go func() {
+		a, n := openAccount(path)
+		accountReady <- openedAccount{a, n}
+	}()
+
 	// events queue up so that reading mpv's socket never waits for the
 	// screen; positions are dropped when the queue is full (more follow)
 	var p *tea.Program
@@ -84,6 +98,8 @@ func run() error {
 		Finder:        finder,
 		Player:        mpv,
 		HistoryPath:   filepath.Join(data, "history.json"),
+		BlockedPath:   filepath.Join(data, "blocked.json"),
+		PlaysPath:     filepath.Join(data, "plays.jsonl"),
 		PlaylistsPath: filepath.Join(data, "playlists.json"),
 		LikedPath:     filepath.Join(data, "liked.json"),
 		PendingPath:   filepath.Join(data, "liked-pending.json"),
@@ -94,7 +110,8 @@ func run() error {
 			return lyrics.Get(ctx, t.Title, t.Artist, t.Album, t.Duration)
 		},
 	}
-	account, notice := openAccount(path)
+	opened := <-accountReady
+	account, notice := opened.account, opened.notice
 	if account != nil { // a nil *Account in the interface would look like a login
 		opts.Account = account
 	}
@@ -115,6 +132,40 @@ func run() error {
 				defer kitty.Close()
 			}
 		}
+		// small pictures beside the search results; a few at a time
+		sem := make(chan struct{}, 4)
+		opts.Thumb = func(ctx context.Context, url string, cols, rows int, round bool) (string, error) {
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
+			img, err := fetchImage(ctx, url)
+			if err != nil {
+				return "", err
+			}
+			img = square(img)
+			if kitty != nil {
+				scaled := termimg.Scale(img, cols*cw, rows*ch)
+				if round {
+					return kitty.Show(termimg.Circle(scaled), cols, rows)
+				}
+				return kitty.Show(scaled, cols, rows)
+			}
+			if round {
+				return termimg.Blocks(termimg.Circle(termimg.Scale(img, cols*8, rows*16)), cols, rows), nil
+			}
+			return termimg.Blocks(img, cols, rows), nil
+		}
+		// the cover's main colour tints the Now Playing screen
+		opts.Accent = func(ctx context.Context, t yt.Track) (string, error) {
+			img, err := fetchImage(ctx, t.Cover())
+			if err != nil {
+				return "", err
+			}
+			return termimg.Accent(square(img)), nil
+		}
 		opts.Cover = func(ctx context.Context, t yt.Track, cols, rows int) (string, error) {
 			img, err := fetchImage(ctx, t.Cover())
 			if err != nil {
@@ -128,6 +179,15 @@ func run() error {
 		}
 	}
 
+	// media keys and the desktop's media widgets (when there's a session bus)
+	if srv, err := mpris.Start(mediaKeys{send: func(m tea.Msg) {
+		if p != nil {
+			p.Send(m)
+		}
+	}}); err == nil {
+		defer srv.Close()
+		opts.OnMedia = srv.Update
+	}
 	p = tea.NewProgram(ui.New(opts), tea.WithAltScreen())
 	go func() {
 		for e := range events {
@@ -137,6 +197,20 @@ func run() error {
 	_, err = p.Run()
 	return err
 }
+
+// mediaKeys passes the desktop's media requests to the screen.
+type mediaKeys struct{ send func(tea.Msg) }
+
+func (k mediaKeys) cmd(action string, v float64) { k.send(ui.MediaCommand{Action: action, Value: v}) }
+func (k mediaKeys) Play()                        { k.cmd("play", 0) }
+func (k mediaKeys) Pause()                       { k.cmd("pause", 0) }
+func (k mediaKeys) PlayPause()                   { k.cmd("toggle", 0) }
+func (k mediaKeys) Next()                        { k.cmd("next", 0) }
+func (k mediaKeys) Previous()                    { k.cmd("previous", 0) }
+func (k mediaKeys) Stop()                        { k.cmd("stop", 0) }
+func (k mediaKeys) Seek(by time.Duration)        { k.cmd("seek", by.Seconds()) }
+func (k mediaKeys) SetPosition(to time.Duration) { k.cmd("position", to.Seconds()) }
+func (k mediaKeys) SetVolume(v float64)          { k.cmd("volume", v*100) }
 
 func fetchImage(ctx context.Context, url string) (image.Image, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
@@ -204,7 +278,7 @@ func importCookies(ytdlp, browser string, show bool) error {
 	tmp := path + ".all"
 	_ = os.Remove(tmp)
 	defer os.Remove(tmp)
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, ytdlp, "--cookies-from-browser", snapProfile(browser), "--cookies", tmp,
 		"--skip-download", "--no-warnings", "--quiet", "--simulate",
@@ -235,6 +309,11 @@ func openAccount(ytdlp string) (*yt.Account, string) {
 	if err == nil || !errors.Is(err, yt.ErrRejected) && account != nil {
 		return account, "" // fine, or just offline: the likes wait for a connection
 	}
+	if renewLogin() == nil { // the browser profile of "music-tui login"
+		if account, err = yt.LoadAccount(cookiesPath()); err == nil && checkAccount(account) == nil {
+			return account, ""
+		}
+	}
 	if b, rerr := os.ReadFile(browserPath()); rerr == nil {
 		browser := strings.TrimSpace(string(b))
 		if importCookies(ytdlp, browser, false) == nil {
@@ -243,21 +322,23 @@ func openAccount(ytdlp string) (*yt.Account, string) {
 			}
 		}
 	}
-	return nil, "YouTube login expired: likes and playlists are kept here until you run  music-tui login BROWSER"
+	return nil, "YouTube login expired: likes and playlists are kept here until you run  music-tui login"
 }
 
 func checkAccount(a *yt.Account) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_, err := a.Playlists(ctx)
 	return err
 }
 
-// login copies your YouTube login from a browser (with yt-dlp), keeping
-// only YouTube's cookies, readable only by you.
-func login(args []string) error {
+// loginImport copies your YouTube login out of a browser you're already
+// signed in with (with yt-dlp), keeping only YouTube's cookies, readable
+// only by you. The plain "music-tui login" is better; this is for Firefox
+// and Safari, which can't be driven that way.
+func loginImport(args []string) error {
 	if len(args) != 1 {
-		return errors.New("usage: music-tui login BROWSER   (vivaldi, firefox, chrome, chromium, brave, edge, opera, safari)\n" +
+		return errors.New("usage: music-tui login import BROWSER   (firefox, safari, vivaldi, chrome…)\n" +
 			"log in to music.youtube.com in that browser first")
 	}
 	ytdlp, err := exec.LookPath("yt-dlp")
@@ -332,4 +413,89 @@ func logout() error {
 	}
 	fmt.Println("Logged out: music-tui no longer has your YouTube login.")
 	return nil
+}
+
+// loginInfo is what "music-tui login" remembers, to renew the login later.
+type loginInfo struct {
+	Browser string `json:"browser"`
+	Path    string `json:"path"`
+	Profile string `json:"profile"`
+}
+
+func loginInfoPath() string { return filepath.Join(configDir(), "login.json") }
+
+func saveCookies(cookies []ytlogin.Cookie) error {
+	if err := os.MkdirAll(configDir(), 0o700); err != nil {
+		return err
+	}
+	_ = os.Remove(cookiesPath()) // a new file, so it gets 0600 whatever the old one had
+	return os.WriteFile(cookiesPath(), []byte(ytlogin.Netscape(cookies)), 0o600)
+}
+
+// login opens a browser window to sign in to your Google account, like any
+// "sign in with Google". With a name it uses that browser (vivaldi, chrome,
+// chromium, brave, edge, opera); with none, the first one installed.
+func login(args []string) error {
+	if len(args) > 0 && args[0] == "import" {
+		return loginImport(args[1:])
+	}
+	if len(args) > 1 {
+		return errors.New("usage: music-tui login [BROWSER]     (vivaldi, chrome, chromium, brave, edge, opera)")
+	}
+	name := ""
+	if len(args) == 1 {
+		name = args[0]
+	}
+	b, err := ytlogin.Find(name)
+	if err != nil {
+		if name == "firefox" || name == "safari" {
+			return fmt.Errorf("%s can't be opened this way; use: music-tui login import %s", name, name)
+		}
+		return err
+	}
+	profile := ytlogin.ProfileDir(b, configDir())
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+	defer cancel()
+	cookies, err := ytlogin.Session(ctx, b, profile, true, func(s string) { fmt.Println(s) })
+	if err != nil {
+		return err
+	}
+	if err := saveCookies(cookies); err != nil {
+		return err
+	}
+	account, err := yt.LoadAccount(cookiesPath())
+	if err != nil {
+		return err
+	}
+	vctx, vcancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer vcancel()
+	pls, err := account.Playlists(vctx)
+	if err != nil {
+		os.Remove(cookiesPath())
+		return fmt.Errorf("YouTube Music didn't accept the sign-in: %w", err)
+	}
+	info, _ := json.Marshal(loginInfo{Browser: b.Name, Path: b.Path, Profile: profile})
+	_ = os.WriteFile(loginInfoPath(), info, 0o600) // so the login can renew itself
+	fmt.Printf("Signed in: %d playlists on your YouTube Music account. Start music-tui to see them.\n", len(pls))
+	return nil
+}
+
+// renewLogin opens the login's browser profile hidden, which lets YouTube
+// renew its cookies, and saves them again.
+func renewLogin() error {
+	data, err := os.ReadFile(loginInfoPath())
+	if err != nil {
+		return err
+	}
+	var info loginInfo
+	if err := json.Unmarshal(data, &info); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	cookies, err := ytlogin.Session(ctx, ytlogin.Browser{Name: info.Browser, Path: info.Path}, info.Profile, false, func(string) {})
+	if err != nil {
+		return err
+	}
+	return saveCookies(cookies)
 }

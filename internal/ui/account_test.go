@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/Srindot/music-tui/internal/yt"
@@ -21,6 +22,10 @@ type fakeAccount struct {
 func (a *fakeAccount) Playlists(context.Context) ([]yt.RemotePlaylist, error) { return a.lists, nil }
 func (a *fakeAccount) PlaylistTracks(_ context.Context, id string) ([]yt.Track, error) {
 	return append([]yt.Track(nil), a.tracks[id]...), nil
+}
+func (a *fakeAccount) History(context.Context) ([]yt.Track, error) { return tracks("hh", 4), nil }
+func (a *fakeAccount) PlaylistSuggestions(context.Context, string) ([]yt.Track, error) {
+	return tracks("sg", 3), nil
 }
 func (a *fakeAccount) CreatePlaylist(_ context.Context, name string, ids []string) (string, error) {
 	a.nextID++
@@ -105,8 +110,8 @@ func TestYouTubePlaylists(t *testing.T) {
 	// search, add a song to it, then make a new playlist with another
 	m = keys(m, "/")
 	m = typeText(m, "x")
-	m = keys(m, "s", "enter") // the picker offers Gym first
-	m = keys(m, "j", "s")
+	m = keys(m, "a", "enter") // the picker offers Gym first
+	m = keys(m, "j", "a")
 	m = typeText(m, "Chill") // a new name, typed in the picker: made at once
 	if len(m.pls) != 2 || m.pls[1].Name != "Chill" || !m.pls[1].Remote || m.pls[1].ID == "" {
 		t.Fatalf("new playlist: %+v", m.pls)
@@ -129,5 +134,75 @@ func TestYouTubePlaylists(t *testing.T) {
 	}
 	if fmt.Sprint(acc.calls) != fmt.Sprint(want) {
 		t.Fatalf("calls\n got %q\nwant %q", acc.calls, want)
+	}
+}
+
+// A playlist made before logging in goes up to YouTube, and the copy kept
+// here goes only once YouTube has it.
+func TestLocalPlaylistsGoUp(t *testing.T) {
+	acc := &fakeAccount{tracks: map[string][]yt.Track{}}
+	m, _ := setup(t, nil)
+	m.opt.PlaylistsPath = filepath.Join(t.TempDir(), "p.json")
+	m.pls = append(m.pls, playlistsOf("ROCKnROLL", tracks("r", 2)))
+	m.opt.Account = acc
+	m = run(m, m.fetchRemoteList())
+	if len(acc.lists) != 1 || acc.lists[0].Name != "ROCKnROLL" || len(acc.tracks[acc.lists[0].ID]) != 2 {
+		t.Fatalf("not uploaded: %+v %+v", acc.lists, acc.tracks)
+	}
+	for _, p := range m.pls {
+		if !p.Remote {
+			t.Fatalf("local copy still here: %+v", m.pls)
+		}
+	}
+	if len(m.pls) != 1 || m.pls[0].Name != "ROCKnROLL" || !m.pls[0].Remote {
+		t.Fatalf("library: %+v", m.pls)
+	}
+	if len(acc.calls) != 1 { // one create, not repeated by the refreshes after it
+		t.Fatalf("calls: %v", acc.calls)
+	}
+}
+
+// v lists the songs YouTube suggests for a playlist; a adds one to it.
+func TestPlaylistSuggestions(t *testing.T) {
+	m, acc := accountSetup(t)
+	m = keys(m, "esc", "h", "G", "l")
+	m = keys(m, "v")
+	if !m.suggesting() || len(m.list()) != 3 {
+		t.Fatalf("suggestions not shown: %v %d", m.suggesting(), len(m.list()))
+	}
+	if m.editable() {
+		t.Fatal("suggestions can't be reordered or removed")
+	}
+	m = keys(m, "j", "a")
+	if m.pick == nil || m.pick.cursor != 1 { // Gym is offered first
+		t.Fatalf("picker: %+v", m.pick)
+	}
+	m = keys(m, "enter")
+	if len(m.pls[0].Tracks) != 3 || len(m.pls[0].Suggested) != 2 {
+		t.Fatalf("added %d, suggested %d", len(m.pls[0].Tracks), len(m.pls[0].Suggested))
+	}
+	if got := acc.calls[len(acc.calls)-1]; got != "add PLa [sg1111111]" && !strings.HasPrefix(got, "add PLa") {
+		t.Fatalf("calls %q", acc.calls)
+	}
+	m = keys(m, "esc")
+	if m.suggesting() {
+		t.Fatal("esc should go back to the playlist")
+	}
+}
+
+// v in History shows what the whole account played, as Metrolist reports it.
+func TestAccountHistory(t *testing.T) {
+	m, _ := accountSetup(t)
+	m = keys(m, "esc", "6")
+	if m.section != secHistory || len(m.list()) != 0 {
+		t.Fatalf("local history: %d", len(m.list()))
+	}
+	m = keys(m, "v")
+	if !m.histRemote || len(m.list()) != 4 {
+		t.Fatalf("account history: %v %d", m.histRemote, len(m.list()))
+	}
+	m = keys(m, "v")
+	if m.histRemote {
+		t.Fatal("v should go back")
 	}
 }

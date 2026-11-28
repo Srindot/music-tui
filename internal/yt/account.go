@@ -118,7 +118,30 @@ func (a *Account) Playlists(ctx context.Context) ([]RemotePlaylist, error) {
 
 // PlaylistTracks lists the songs of a playlist (up to a few thousand).
 func (a *Account) PlaylistTracks(ctx context.Context, id string) ([]Track, error) {
-	return browsePlaylist(ctx, a.call, id)
+	return browsePlaylist(ctx, a.call, id, true)
+}
+
+// History lists what you played on any device signed in to the account
+// (Metrolist, YouTube Music, ...), the latest first.
+func (a *Account) History(ctx context.Context) ([]Track, error) {
+	resp, err := a.call(ctx, "browse", map[string]any{"browseId": "FEmusic_history"})
+	if err != nil {
+		return nil, err
+	}
+	var out []Track
+	for _, item := range find(resp, "musicResponsiveListItemRenderer") {
+		if t, ok := playlistItem(item); ok {
+			out = append(out, t)
+		}
+	}
+	return out, nil
+}
+
+// PlaylistSuggestions lists the songs YouTube Music suggests for a playlist
+// of yours, as under it in the app.
+func (a *Account) PlaylistSuggestions(ctx context.Context, id string) ([]Track, error) {
+	_, s, err := browsePlaylistAll(ctx, a.call, id, true)
+	return s, err
 }
 
 func continuation(resp any) string {

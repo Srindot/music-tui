@@ -133,7 +133,12 @@ func (p *Player) send(args ...any) {
 func (p *Player) Pid() int { return p.cmd.Process.Pid }
 
 // Play starts url, replacing what's playing.
-func (p *Player) Play(url string) { p.send("loadfile", url, "replace") }
+// A new song always starts playing: mpv would keep a pause across songs,
+// leaving the screen's play and pause the wrong way round.
+func (p *Player) Play(url string) {
+	p.send("set_property", "pause", false)
+	p.send("loadfile", url, "replace")
+}
 
 // Stop stops playing.
 func (p *Player) Stop() { p.send("stop") }
@@ -146,6 +151,18 @@ func (p *Player) Seek(seconds float64) { p.send("seek", seconds, "relative") }
 
 // SeekTo moves to a point in the track.
 func (p *Player) SeekTo(seconds float64) { p.send("seek", seconds, "absolute") }
+
+// SetNormalize evens out loud and quiet songs (EBU R128 loudnorm) when on.
+func (p *Player) SetNormalize(on bool) {
+	f := ""
+	if on {
+		f = "loudnorm=I=-16:TP=-1.5:LRA=11"
+	}
+	p.send("set_property", "af", f)
+}
+
+// SetSpeed sets the playback speed (1 is normal); the pitch stays.
+func (p *Player) SetSpeed(x float64) { p.send("set_property", "speed", x) }
 
 // AddVolume changes the volume by percent (mpv keeps it within 0–130).
 func (p *Player) AddVolume(percent int) { p.send("add", "volume", percent) }

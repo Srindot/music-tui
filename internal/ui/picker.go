@@ -26,6 +26,15 @@ func (m Model) choices() []int {
 }
 
 // lastPick puts the cursor on the playlist used last, if there is one.
+// pickStart is where the picker's cursor starts: the playlist whose
+// suggestions are shown (the song most likely belongs there), else the last used.
+func (m Model) pickStart() int {
+	if m.suggesting() {
+		return m.playlist() + 1
+	}
+	return m.lastPick()
+}
+
 func (m Model) lastPick() int {
 	for i, p := range m.pls {
 		if p.Name == m.lastPl {

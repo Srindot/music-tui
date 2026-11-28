@@ -40,14 +40,17 @@ func (f fakeFinder) StreamURL(_ context.Context, t yt.Track) (string, error) {
 	return "https://audio.example/" + t.ID, nil
 }
 
-type fakePlayer struct{ played, urls []string }
+type fakePlayer struct {
+	played, urls []string
+	toggles      int
+}
 
 func (p *fakePlayer) Play(url string) {
 	p.played = append(p.played, url[len(url)-11:])
 	p.urls = append(p.urls, url)
 }
 func (p *fakePlayer) Stop()          {}
-func (p *fakePlayer) TogglePause()   {}
+func (p *fakePlayer) TogglePause()   { p.toggles++ }
 func (p *fakePlayer) Seek(float64)   {}
 func (p *fakePlayer) SeekTo(float64) {}
 func (p *fakePlayer) AddVolume(int)  {}
@@ -79,7 +82,8 @@ func setup(t *testing.T, radio []yt.Track) (Model, *fakePlayer) {
 			return lyrics.ParseLRC("[00:00.00] first line\n[00:10.00] second line\n[00:20.00] third line"), nil
 		},
 	})
-	return step(m, tea.WindowSizeMsg{Width: 120, Height: 40}), pl
+	m = step(m, tea.WindowSizeMsg{Width: 120, Height: 40})
+	return step(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")}), pl // most tests start by searching
 }
 
 // step runs msg and the commands it returns that finish at once.
@@ -94,7 +98,7 @@ func run(m Model, cmd tea.Cmd) Model {
 	}
 	switch out := cmd().(type) {
 	case searchMsg, radioMsg, resolvedMsg, coverMsg, lyricsMsg, hoverMsg, searchTick, openedMsg,
-		remoteListMsg, remoteTracksMsg, createdMsg, accountMsg, likedMsg, likeSentMsg:
+		remoteListMsg, remoteTracksMsg, suggestedMsg, historyMsg, createdMsg, accountMsg, likedMsg, likeSentMsg, uploadedMsg:
 		return step(m, out)
 	case tea.BatchMsg:
 		for _, c := range out {
@@ -135,9 +139,6 @@ func typeText(m Model, s string) Model {
 func TestSearchPlayAndContinue(t *testing.T) {
 	radio := append(tracks("s", 2), tracks("r", 3)...) // the mix repeats what played
 	m, pl := setup(t, radio)
-	if m.asking != promptSearch {
-		t.Fatal("should start in the search prompt")
-	}
 	m = typeText(m, "we")
 	if len(m.list()) != 5 || m.focus != focusMain || m.section != secSearch {
 		t.Fatalf("search results not shown: %d %v %d", len(m.search), m.focus, m.section)
@@ -200,13 +201,13 @@ func TestQueueEditing(t *testing.T) {
 func TestPlaylists(t *testing.T) {
 	m, _ := setup(t, nil)
 	m = typeText(m, "x")
-	m = keys(m, "s", "enter") // add to a new playlist
+	m = keys(m, "a", "enter") // add to a new playlist
 	if m.asking != promptNewPlaylist {
 		t.Fatal("no name asked for the new playlist")
 	}
 	m = typeText(m, "Focus")
-	m = keys(m, "j", "s", "enter") // second song: the picker offers Focus first
-	m = keys(m, "s", "enter")      // the second again: no duplicate
+	m = keys(m, "j", "a", "enter") // second song: the picker offers Focus first
+	m = keys(m, "a", "enter")      // the second again: no duplicate
 	if len(m.pls) != 1 || m.pls[0].Name != "Focus" || len(m.pls[0].Tracks) != 2 {
 		t.Fatalf("playlists %+v", m.pls)
 	}
@@ -313,7 +314,7 @@ func TestSearchAsYouType(t *testing.T) {
 		t.Fatalf("cursor not on the first song: %+v", r)
 	}
 	view := ansi.Strip(m.View())
-	for _, want := range []string{"Songs", "Albums", "Record A", "radio"} {
+	for _, want := range []string{"SONGS", "ALBUMS", "Record A", "radio"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("%q not shown:\n%s", want, view)
 		}
@@ -388,9 +389,9 @@ func TestLikes(t *testing.T) {
 func TestPickerTyping(t *testing.T) {
 	m, _ := setup(t, nil)
 	m = typeText(m, "x")
-	m = keys(m, "s")
+	m = keys(m, "a")
 	m = typeText(m, "Road trip") // no such playlist: made, with the song
-	m = keys(m, "j", "s")
+	m = keys(m, "j", "a")
 	m = typeText(m, "road") // finds it, case aside
 	if len(m.pls) != 1 || len(m.pls[0].Tracks) != 2 || m.pls[0].Name != "Road trip" {
 		t.Fatalf("playlists %+v", m.pls)

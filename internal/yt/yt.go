@@ -17,8 +17,9 @@ type Track struct {
 	Artist   string `json:"artist"`   // the channel
 	Duration int    `json:"duration"` // seconds; 0 when unknown
 	Album    string `json:"album,omitempty"`
-	Thumb    string `json:"thumb,omitempty"` // cover picture
-	SetID    string `json:"-"`               // its entry in a YouTube playlist
+	Thumb    string `json:"thumb,omitempty"`    // cover picture
+	Official bool   `json:"official,omitempty"` // YouTube Music's own audio or the artist's video, not an upload
+	SetID    string `json:"-"`                  // its entry in a YouTube playlist
 }
 
 // Cover is the address of t's picture: the album cover, or the video's.

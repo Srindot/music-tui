@@ -6,17 +6,21 @@ package ui
 import (
 	"context"
 	"fmt"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 
 	"github.com/Srindot/music-tui/internal/history"
 	"github.com/Srindot/music-tui/internal/lyrics"
+	"github.com/Srindot/music-tui/internal/mpris"
 	"github.com/Srindot/music-tui/internal/player"
 	"github.com/Srindot/music-tui/internal/playlists"
+	"github.com/Srindot/music-tui/internal/plays"
 	"github.com/Srindot/music-tui/internal/yt"
 )
 
@@ -60,10 +64,20 @@ type Options struct {
 	// Account is your YouTube Music login; nil keeps playlists on this computer.
 	Account Account
 
+	// Thumb draws a picture from its address in cols×rows cells (round: an
+	// artist's, as a circle); nil shows the results without pictures.
+	// OnMedia is told what's playing, for the desktop's media controls; nil
+	// skips it. It's called often, so it should only note the change.
+	OnMedia func(mpris.State)
+	Accent  func(ctx context.Context, t yt.Track) (string, error)
+	Thumb   func(ctx context.Context, url string, cols, rows int, round bool) (string, error)
+
 	Background bool // animated ASCII waves in the empty space
 	Solid      bool // paint Rosé Pine's background instead of the terminal's (see-through) one
 
 	HistoryPath   string // "" keeps no history
+	BlockedPath   string // "" keeps no blocklist
+	PlaysPath     string // "" keeps no play log
 	LikedPath     string // a copy of your liked songs, for the next session; "" keeps them only while running
 	PendingPath   string // likes YouTube hasn't heard about yet
 	Notice        string // shown at the start (a login that expired, say)
@@ -80,11 +94,12 @@ const (
 	secQueue
 	secRadio
 	secHistory
+	secStats
 	numFixed
 )
 
-var sectionNames = [numFixed]string{"Now Playing", "Search", "Liked Songs", "Queue", "Radio", "History"}
-var sectionIcons = [numFixed]string{"♫", "⌕", "♥", "≡", "◉", "↺"}
+var sectionNames = [numFixed]string{"Now Playing", "Search", "Liked Songs", "Queue", "Radio", "History", "Stats"}
+var sectionIcons = [numFixed]string{"♫", "⌕", "♥", "≡", "◉", "↺", "∿"}
 
 const playlistIcon = "\U000F0CB9"
 
@@ -142,6 +157,24 @@ type Model struct {
 	playing   int // index in queue; -1 when nothing
 	queueFrom int // the section the queue was started from
 
+	remoteHist []yt.Track // the account's history, from every device
+	histRemote bool       // History shows it
+	histLoaded bool
+	suggestOf  string // the id of the playlist whose suggestions are listed
+
+	plays     []plays.Play
+	sleepOn   int       // 0 off, else the step of sleepSteps
+	sleepAt   time.Time // when the timer ends
+	sleepEnd  bool      // stop after the song playing
+	speed     float64
+	normalize bool
+	lyrShift  map[string]float64  // per song: seconds the lyrics are moved
+	blocked   map[string]yt.Track // songs never played
+
+	shuffle  bool
+	repeat   repeatMode
+	original []yt.Track // the queue's order before shuffling
+
 	pos, dur float64
 	paused   bool
 	loading  bool
@@ -167,13 +200,15 @@ type Model struct {
 
 	start, now time.Time // for the background's animation
 
-	kind      int               // what a search looks for: an index of searchKinds
-	rows      []resultRow       // what the search found, in sections
-	opened    *yt.Item          // the album, artist or playlist whose songs are shown
-	rowsCur   int               // the cursor in rows, kept while one is open
-	searchSeq int               // counts searches, so only the latest one shows
-	picked    bool              // a result was chosen with the arrows while typing
-	covers    map[string]string // rendered covers by song
+	kind      int                       // what a search looks for: an index of searchKinds
+	rows      []resultRow               // what the search found, in sections
+	opened    *yt.Item                  // the album, artist or playlist whose songs are shown
+	rowsCur   int                       // the cursor in rows, kept while one is open
+	searchSeq int                       // counts searches, so only the latest one shows
+	picked    bool                      // a result was chosen with the arrows while typing
+	uploading map[string]bool           // local playlists being put on YouTube
+	accents   map[string]lipgloss.Color // each song's cover colour
+	covers    map[string]string         // rendered covers by song
 	lyr       map[string]*lyricsState
 
 	plLoading map[string]bool // YouTube playlists being fetched
@@ -211,6 +246,9 @@ type coverMsg struct {
 	id, text string
 }
 
+// accentMsg is a song's cover colour.
+type accentMsg struct{ id, color string }
+
 type lyricsMsg struct {
 	id     string
 	lyrics lyrics.Lyrics
@@ -240,8 +278,13 @@ func New(opt Options) Model {
 		start: now, now: now, frame: &frameCache{},
 		opt: opt, prompt: in, playing: -1, volume: float64(opt.Volume),
 		cursor: map[int]int{}, offset: map[int]int{},
+		accents: map[string]lipgloss.Color{}, uploading: map[string]bool{},
 		covers: map[string]string{}, lyr: map[string]*lyricsState{},
 		urls: map[string]stream{}, inflight: map[string]bool{}, plLoading: map[string]bool{},
+	}
+	m.blocked, m.speed = loadBlocked(opt.BlockedPath), 1
+	if opt.PlaysPath != "" {
+		m.plays = plays.Load(opt.PlaysPath)
 	}
 	if opt.HistoryPath != "" {
 		m.hist = history.Load(opt.HistoryPath)
@@ -263,8 +306,7 @@ func New(opt Options) Model {
 			m.setError("couldn't read your playlists: " + err.Error())
 		}
 	}
-	m.section, m.focus = secSearch, focusMain
-	m.ask(promptSearch, "") // start by asking what to play
+	m.section, m.focus = secNow, focusLibrary // Now Playing, empty; s and / search
 	return m
 }
 
@@ -292,6 +334,15 @@ func (m Model) nextFrame() tea.Cmd {
 }
 
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	next, cmd := m.update(msg)
+	nm := next.(Model)
+	if nm.opt.OnMedia != nil {
+		nm.opt.OnMedia(nm.mediaState())
+	}
+	return nm, tea.Batch(cmd, nm.ensureThumbs())
+}
+
+func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	m.seq++ // anything may change the screen
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
@@ -301,6 +352,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.ensureCovers()
 	case frameMsg:
 		m.now = time.Now()
+		m = m.sleepDue()
 		if n := m.barCount(); n > 0 && m.opt.Bars != nil {
 			m.bars = m.opt.Bars.Bars(n)
 			low := 0.0
@@ -349,8 +401,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if t, ok := m.selected(); ok && msg.seq == m.hoverSeq {
 			return m, m.prefetch(t)
 		}
+	case MediaCommand:
+		return m.media(msg)
 	case coverMsg:
 		m.covers[msg.id] = msg.text
+	case accentMsg:
+		m.accents[msg.id] = lipgloss.Color(msg.color)
 	case lyricsMsg:
 		m.lyr[msg.id] = &lyricsState{lyrics: msg.lyrics, err: msg.err}
 	case player.Event:
@@ -359,7 +415,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.gotLiked(msg)
 	case likeSentMsg:
 		m.likeSent(msg)
-	case remoteListMsg, remoteTracksMsg, createdMsg, accountMsg:
+	case remoteListMsg, remoteTracksMsg, suggestedMsg, historyMsg, createdMsg, accountMsg, uploadedMsg:
 		return m.accountUpdate(msg)
 	}
 	return m, nil
@@ -394,16 +450,24 @@ func (m Model) list() []yt.Track {
 	case secRadio:
 		return m.radio
 	case secHistory:
+		if m.histRemote {
+			return m.remoteHist
+		}
 		return m.hist
 	}
 	if p := m.playlist(); p >= 0 {
+		if m.suggesting() {
+			return m.pls[p].Suggested
+		}
 		return m.pls[p].Tracks
 	}
 	return nil
 }
 
 // editable reports whether the shown list can be reordered and cut.
-func (m Model) editable() bool { return m.section == secQueue || m.playlist() >= 0 }
+func (m Model) editable() bool {
+	return m.section == secQueue || (m.playlist() >= 0 && !m.suggesting())
+}
 
 func (m Model) selected() (yt.Track, bool) {
 	if m.section == secSearch && m.opened == nil {
@@ -533,6 +597,26 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.opt.Player.TogglePause()
 		}
 		return m, nil
+	case "z":
+		return m.toggleShuffle()
+	case "T":
+		return m.cycleSleep()
+	case "w":
+		return m.toggleNormalize()
+	case "<":
+		return m.changeSpeed(-0.25)
+	case ">":
+		return m.changeSpeed(0.25)
+	case "|":
+		return m.changeSpeed(0)
+	case ",":
+		return m.nudgeLyrics(-0.25)
+	case ".":
+		return m.nudgeLyrics(0.25)
+	case "X":
+		return m.toggleBlock()
+	case "o":
+		return m.cycleRepeat()
 	case "n":
 		return m.skip(1)
 	case "p":
@@ -560,9 +644,12 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "tab":
 		m.focus = 1 - m.focus
 		return m, nil
-	case "1", "2", "3", "4", "5", "6":
+	case "1", "2", "3", "4", "5", "6", "7":
 		m.section, m.focus, m.lyrics = int(key[0]-'1'), focusMain, false
 		return m, m.ensureCovers()
+	case "s": // the Search page; / then types a search
+		m.section, m.focus, m.lyrics, m.help, m.pick = secSearch, focusMain, false, false, nil
+		return m, nil
 	case "N":
 		m.adding = nil
 		return m, m.ask(promptNewPlaylist, "")
@@ -640,7 +727,7 @@ func (m Model) handleListKey(key string) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 	}
-	if m.section == secSearch && m.opened != nil && (key == "esc" || key == "backspace") {
+	if m.section == secSearch && m.opened != nil && key == "esc" {
 		m.opened, m.search = nil, nil // back to the results
 		m.cursor[secSearch] = m.rowsCur
 		return m, nil
@@ -665,6 +752,16 @@ func (m Model) handleListKey(key string) (tea.Model, tea.Cmd) {
 		}
 	case "h", "left", "backspace":
 		m.focus = focusLibrary
+		m.suggestOf = ""
+	case "v":
+		if m.section == secHistory {
+			return m.toggleHistory()
+		}
+		return m.toggleSuggestions()
+	case "esc":
+		if m.suggesting() {
+			return m.toggleSuggestions()
+		}
 	case "l", "right", "enter":
 		return m.playSelected()
 	case "e":
@@ -672,6 +769,8 @@ func (m Model) handleListKey(key string) (tea.Model, tea.Cmd) {
 			m.queue = append(m.queue, t)
 			m.setNotice("added to the queue: " + t.Title)
 		}
+	case "P":
+		return m.playShuffled()
 	case "A":
 		if l := m.list(); m.section != secQueue && len(l) > 0 {
 			m.queue = append(m.queue, l...)
@@ -681,13 +780,13 @@ func (m Model) handleListKey(key string) (tea.Model, tea.Cmd) {
 		if t, ok := m.selected(); ok {
 			return m, m.fetchRadio(t, false)
 		}
-	case "a", "s":
+	case "a":
 		if t, ok := m.likeTarget(); ok { // the song under the cursor, or the one playing
-			m.pick = &picker{tracks: []yt.Track{t}, cursor: m.lastPick()}
+			m.pick = &picker{tracks: []yt.Track{t}, cursor: m.pickStart()}
 		}
 	case "S":
 		if l := m.list(); len(l) > 0 {
-			m.pick = &picker{tracks: slices.Clone(l), cursor: m.lastPick()}
+			m.pick = &picker{tracks: slices.Clone(l), cursor: m.pickStart()}
 		}
 	case "d", "x":
 		if m.section == secLiked {
@@ -737,6 +836,14 @@ func (m *Model) addToPlaylist(i int, tracks []yt.Track) tea.Cmd {
 		if !pl.Has(t.ID) {
 			pl.Tracks = append(pl.Tracks, t)
 			added = append(added, t)
+		}
+	}
+	if len(added) > 0 && len(pl.Suggested) > 0 { // no longer a suggestion
+		pl.Suggested = slices.DeleteFunc(slices.Clone(pl.Suggested), func(s yt.Track) bool {
+			return slices.ContainsFunc(added, func(a yt.Track) bool { return a.ID == s.ID })
+		})
+		if m.suggesting() && m.cursor[m.section] >= len(pl.Suggested) {
+			m.cursor[m.section] = max(len(pl.Suggested)-1, 0)
 		}
 	}
 	switch len(added) {
@@ -792,8 +899,102 @@ func (m Model) playSelected() (tea.Model, tea.Cmd) {
 	}
 	if m.section != secQueue {
 		m.queue = slices.Clone(l)
+		if m.shuffle { // the chosen song first, then the rest in a random order
+			m.original = slices.Clone(l)
+			c = m.shuffleQueue(c)
+		}
 	}
 	return m.play(c)
+}
+
+// playShuffled plays the whole list in a random order.
+func (m Model) playShuffled() (tea.Model, tea.Cmd) {
+	l := m.list()
+	if len(l) == 0 {
+		return m, nil
+	}
+	m.queue, m.original, m.shuffle = slices.Clone(l), slices.Clone(l), true
+	i := m.shuffleQueue(rand.IntN(len(l)))
+	m.setNotice("shuffling " + fmt.Sprint(len(l)) + " songs")
+	return m.play(i)
+}
+
+// shuffleQueue puts song i first and the songs after it in a random order;
+// it returns where the playing song is (0).
+func (m *Model) shuffleQueue(i int) int {
+	if i < 0 || i >= len(m.queue) {
+		return 0
+	}
+	first := m.queue[i]
+	rest := slices.Delete(slices.Clone(m.queue), i, i+1)
+	rand.Shuffle(len(rest), func(a, b int) { rest[a], rest[b] = rest[b], rest[a] })
+	m.queue = append([]yt.Track{first}, rest...)
+	return 0
+}
+
+// toggleShuffle shuffles the songs still to come, or puts the queue back in
+// its order; the song playing goes on either way.
+func (m Model) toggleShuffle() (tea.Model, tea.Cmd) {
+	m.shuffle = !m.shuffle
+	cur, has := m.current()
+	if m.shuffle {
+		m.original = slices.Clone(m.queue)
+		if has {
+			head := slices.Clone(m.queue[:m.playing+1])
+			rest := slices.Clone(m.queue[m.playing+1:])
+			rand.Shuffle(len(rest), func(a, b int) { rest[a], rest[b] = rest[b], rest[a] })
+			m.queue = append(head, rest...)
+		} else {
+			m.shuffleQueue(0)
+		}
+		m.setNotice("shuffle on")
+	} else {
+		if len(m.original) > 0 {
+			inQueue := map[string]bool{}
+			for _, t := range m.queue {
+				inQueue[t.ID] = true
+			}
+			var back []yt.Track
+			seen := map[string]bool{}
+			for _, t := range m.original {
+				if inQueue[t.ID] && !seen[t.ID] {
+					back = append(back, t)
+					seen[t.ID] = true
+				}
+			}
+			for _, t := range m.queue { // songs added while shuffled
+				if !seen[t.ID] {
+					back = append(back, t)
+					seen[t.ID] = true
+				}
+			}
+			m.queue = back
+		}
+		m.original = nil
+		if has {
+			m.playing = slices.IndexFunc(m.queue, func(t yt.Track) bool { return t.ID == cur.ID })
+		}
+		m.setNotice("shuffle off")
+	}
+	return m, m.prefetch(m.upcoming(2)...)
+}
+
+type repeatMode int
+
+const (
+	repeatOff repeatMode = iota
+	repeatAll
+	repeatOne
+)
+
+func (r repeatMode) String() string {
+	return [...]string{"off", "the queue", "this song"}[r]
+}
+
+func (m Model) cycleRepeat() (tea.Model, tea.Cmd) {
+	m.repeat = (m.repeat + 1) % 3
+	m.setNotice("repeat " + m.repeat.String())
+	return m, nil
 }
 
 func (m Model) play(i int) (tea.Model, tea.Cmd) {
@@ -805,10 +1006,7 @@ func (m Model) play(i int) (tea.Model, tea.Cmd) {
 	m.pos, m.dur, m.loading, m.paused = 0, float64(t.Duration), true, false
 	m.lyrOff = 0
 	m.queueFrom = m.section
-	cmds := []tea.Cmd{m.ensureCovers()}
-	if m.lyrics {
-		cmds = append(cmds, m.fetchLyrics())
-	}
+	cmds := []tea.Cmd{m.ensureCovers(), m.fetchLyrics()} // the lyrics also show on Now Playing
 	if url := m.cachedURL(t.ID); url != "" {
 		m.waiting = ""
 		m.opt.Player.Play(url)
@@ -832,6 +1030,12 @@ func (m Model) skip(by int) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	next := m.playing + by
+	if m.repeat == repeatAll && len(m.queue) > 0 {
+		next = (next + len(m.queue)) % len(m.queue)
+	}
+	for next >= 0 && next < len(m.queue) && m.isBlocked(m.queue[next].ID) && next != m.playing {
+		next += max(min(by, 1), -1) // past the blocked songs
+	}
 	if next >= len(m.queue) {
 		return m, m.fetchRadio(m.queue[m.playing], true)
 	}
@@ -868,7 +1072,7 @@ func (m Model) gotRadio(msg radioMsg) (tea.Model, tea.Cmd) {
 	}
 	start := len(m.queue)
 	for _, t := range msg.tracks {
-		if !seen[t.ID] {
+		if !seen[t.ID] && !m.isBlocked(t.ID) {
 			m.queue = append(m.queue, t)
 			seen[t.ID] = true
 		}
@@ -966,12 +1170,26 @@ func (m Model) playerEvent(e player.Event) (tea.Model, tea.Cmd) {
 		m.volume = e.Value
 	case player.Loaded:
 		m.loading, m.failures = false, 0
+		if t, ok := m.current(); ok && m.opt.PlaysPath != "" {
+			p := plays.Play{At: time.Now().Unix(), ID: t.ID, Title: t.Title, Artist: t.Artist}
+			m.plays = append(m.plays, p)
+			_ = plays.Append(m.opt.PlaysPath, p)
+		}
 		if t, ok := m.current(); ok && m.opt.HistoryPath != "" {
 			m.hist = history.Add(m.hist, t)
 			_ = history.Save(m.opt.HistoryPath, m.hist)
 		}
 		return m, m.prefetch(m.upcoming(2)...)
 	case player.Ended:
+		if m.sleepEnd {
+			m.sleepEnd, m.sleepOn = false, 0
+			m.paused, m.pos = true, 0
+			m.setNotice("sleep timer: stopped after the song")
+			return m, nil
+		}
+		if m.repeat == repeatOne && m.playing >= 0 {
+			return m.play(m.playing)
+		}
 		return m.skip(1)
 	case player.Failed:
 		if t, ok := m.current(); ok {
@@ -1001,6 +1219,18 @@ func (m *Model) ensureCovers() tea.Cmd {
 		return nil
 	}
 	var cmds []tea.Cmd
+	if _, ok := m.accents[t.ID]; !ok && m.opt.Accent != nil {
+		m.accents[t.ID] = "" // being fetched
+		accent := m.opt.Accent
+		cmds = append(cmds, func() tea.Msg {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			if c, err := accent(ctx, t); err == nil {
+				return accentMsg{id: t.ID, color: c}
+			}
+			return nil
+		})
+	}
 	for _, size := range m.coverSizes() {
 		key := coverKey(t.ID, size[0], size[1])
 		if _, ok := m.covers[key]; ok || size[0] <= 0 || size[1] <= 0 {

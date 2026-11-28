@@ -78,7 +78,15 @@ func (m Model) pageH() int {
 }
 
 // tableRows is how many songs a page shows.
-func (m Model) tableRows() int { return max(m.pageH()-3, 1) }
+func (m Model) tableRows() int { return max((m.pageH()-3)/m.rowStride(), 1) }
+
+// rowStride is the lines a song takes: two, with its cover beside it.
+func (m Model) rowStride() int {
+	if m.opt.Thumb != nil {
+		return 2
+	}
+	return 1
+}
 
 // homeWaveRows is the height of the large wave.
 func (m Model) homeWaveRows() int {
@@ -88,12 +96,23 @@ func (m Model) homeWaveRows() int {
 	return min(max((m.bodyH()-2)/5, 3), 8)
 }
 
+// homeWide reports whether Now Playing puts the cover beside the details.
+func (m Model) homeWide() bool { return m.mainW()-2 >= 64 && m.bodyH() >= 20 }
+
 // homeCoverRows is the height of the large cover (0: none).
 func (m Model) homeCoverRows() int {
 	if m.opt.Cover == nil {
 		return 0
 	}
-	text := 2 + 1 + m.homeWaveRows() + 1 + 1 + 1 + homeMarginRows
+	if m.homeWide() { // beside the details: the wave and a line under it
+		rows := min(m.bodyH()-2-m.homeWaveRows()-4, maxCoverRows)
+		rows = min(rows, int(float64(m.mainW()-2-42)/m.opt.CellRatio)) // room for the details
+		if rows < 6 {
+			return 0
+		}
+		return rows
+	}
+	text := 2 + 1 + m.homeWaveRows() + 1 + 1 + 1 + homeMarginRows + 3
 	rows := min(m.bodyH()-2-text, maxCoverRows)
 	if rows < 4 {
 		return 0
@@ -162,7 +181,11 @@ func (m Model) barCount() int {
 // fixScroll keeps each list's cursor inside its visible rows.
 func (m *Model) fixScroll() {
 	rows := m.tableRows()
+	m.fixSearchScroll()
 	for s, c := range m.cursor {
+		if s == secSearch {
+			continue
+		}
 		off := m.offset[s]
 		if c < off {
 			off = c
@@ -226,12 +249,16 @@ func (m Model) draw() string {
 // panel draws lines in a rounded box w×h (borders included) whose corner
 // is at screen cell (x, y): its border a dim accent, its title the accent in
 // bold, and the background in its empty space.
-func (m Model) panel(title string, lines []string, x, y, w, h int, accent lipgloss.Color, focused bool) string {
+func (m Model) panel(title string, lines []string, x, y, w, h int, accent lipgloss.Color, focused bool, strong ...lipgloss.Color) string {
+	focus := cAccent // what the focused panel is drawn in
+	if len(strong) > 0 {
+		focus = strong[0]
+	}
 	border := lipgloss.NewStyle().Foreground(accent).Faint(true)
 	titleStyle := lipgloss.NewStyle().Foreground(accent).Bold(true)
 	if focused { // the strong accent shows where the keys go
-		border = lipgloss.NewStyle().Foreground(cAccent)
-		titleStyle = lipgloss.NewStyle().Foreground(cAccent).Bold(true)
+		border = lipgloss.NewStyle().Foreground(focus)
+		titleStyle = lipgloss.NewStyle().Foreground(focus).Bold(true)
 	}
 	inner := max(w-2, 0)
 	top := border.Render("╭" + strings.Repeat("─", inner) + "╮")
@@ -256,7 +283,7 @@ func (m Model) panel(title string, lines []string, x, y, w, h int, accent lipglo
 var accents = []lipgloss.Color{cRose, cGold, cFoam, cIris, cLove, cPine}
 
 // menuColors give each menu entry its own colour.
-var menuColors = [numFixed]lipgloss.Color{cRose, cFoam, cLove, cGold, cIris, cPine}
+var menuColors = [numFixed]lipgloss.Color{cRose, cFoam, cLove, cGold, cIris, cPine, cRose}
 
 func greeting(hour int) string {
 	switch {
@@ -344,58 +371,6 @@ func (m Model) renderSidebar(w, h int) string {
 
 // ---------- now playing ----------
 
-// renderHome is the large Now Playing panel: cover, title, artist · album,
-// the wave, the progress bar and the playback details, centred.
-func (m Model) renderHome(w, h int) string {
-	inner, rows := w-2, h-2
-	t, playing := m.current()
-	center := func(s string) string {
-		return lipgloss.PlaceHorizontal(inner, lipgloss.Center, ansi.Truncate(s, inner, "…"))
-	}
-	var body []string
-	if !playing {
-		body = []string{
-			center(sTitle.Render("Nothing playing")), "",
-			center(sMuted.Render("press / to search, or open a playlist on the left")),
-			center(sMuted.Render("enter plays · space pauses · n p skip · L lyrics · ? every key")),
-		}
-	} else {
-		coverRows := m.homeCoverRows()
-		if coverRows > 0 {
-			cols := m.coverColsFor(coverRows)
-			cover := m.covers[coverKey(t.ID, cols, coverRows)]
-			var lines []string
-			if cover != "" {
-				lines = strings.Split(cover, "\n")
-			} else {
-				lines = emptyCover(cols, coverRows)
-			}
-			for _, l := range lines {
-				body = append(body, center(l))
-			}
-			body = append(body, "")
-		}
-		title := sTitle.Render(t.Title)
-		if m.isLiked(t.ID) {
-			title += lipgloss.NewStyle().Foreground(cLove).Render(" ♥")
-		}
-		by := sIris.Render(t.Artist)
-		if t.Album != "" {
-			by += sMuted.Render("  ·  ") + sSubtle.Render(t.Album)
-		}
-		body = append(body, center(title), center(by), "")
-		side := inner / 10
-		pad := strings.Repeat(" ", side)
-		for _, l := range m.renderWave(m.homeWaveRows(), inner-2*side) {
-			body = append(body, pad+l)
-		}
-		body = append(body, "", pad+m.renderProgress(inner-2*side), center(m.details()))
-	}
-	top := max((rows-len(body))/2, 0)
-	lines := append(make([]string, top), body...)
-	return m.panel("Now Playing", lines, m.mainX(), 0, w, h, cRose, m.focus == focusMain)
-}
-
 // renderStrip is the slim now-playing panel under a page.
 func (m Model) renderStrip(w int) string {
 	t, _ := m.current()
@@ -451,7 +426,34 @@ func (m Model) details() string {
 	return lipgloss.NewStyle().Foreground(cRose).Bold(true).Render(status) +
 		sep + sFoam.Render(fmt.Sprintf("󰕾 %d%%", int(m.volume+0.5))) +
 		sep + sIris.Render(fmt.Sprintf("%d of %d", m.playing+1, len(m.queue))) +
-		sep + sGold.Render("autoplay")
+		sep + m.modes()
+}
+
+// modes shows shuffle and repeat: "󰒟 shuffle · 󰑖 all", or "autoplay" when both are off.
+func (m Model) modes() string {
+	var parts []string
+	if m.shuffle {
+		parts = append(parts, sFoam.Render("󰒝 shuffle"))
+	}
+	switch m.repeat {
+	case repeatAll:
+		parts = append(parts, sFoam.Render("󰑖 repeat"))
+	case repeatOne:
+		parts = append(parts, sFoam.Render("󰑘 repeat one"))
+	}
+	if m.speed != 0 && m.speed != 1 {
+		parts = append(parts, sFoam.Render(fmt.Sprintf("%.2g×", m.speed)))
+	}
+	if m.normalize {
+		parts = append(parts, sFoam.Render("≋ levelled"))
+	}
+	if s := m.sleepLabel(); s != "" {
+		parts = append(parts, sIris.Render(s))
+	}
+	if len(parts) == 0 {
+		return sGold.Render("autoplay")
+	}
+	return strings.Join(parts, sMuted.Render("  ·  "))
 }
 
 // renderProgress is "2:31  ━━━━━━●───── 5:07", the played part fading
@@ -466,7 +468,7 @@ func (m Model) renderProgress(w int) string {
 	if m.dur > 0 {
 		filled = min(int(m.pos/m.dur*float64(barW)), barW-1)
 	}
-	stops := []lipgloss.Color{cFoam, cIris, cRose}
+	stops := m.progressStops()
 	var b strings.Builder
 	b.WriteString(sFoam.Render(elapsed + "  "))
 	for x := range filled {
@@ -510,8 +512,8 @@ func rgb(c lipgloss.Color) [3]int {
 	return [3]int{int(v >> 16 & 0xff), int(v >> 8 & 0xff), int(v & 0xff)}
 }
 
-// barStops colour the bars from left to right.
-var barStops = []lipgloss.Color{cFoam, cIris, cRose, cLove, cGold}
+// the theme's bar colours, from left to right
+var themeBarStops = []lipgloss.Color{cFoam, cIris, cRose, cLove, cGold}
 
 // renderWave draws the bars, w wide: solid blocks, each its own colour
 // along the spectrum, fading as they rise. A quiet line without sound.
@@ -549,7 +551,7 @@ func (m Model) renderWave(rows, w int) []string {
 				b.WriteString("  ")
 				continue
 			}
-			color := mix(gradient(barStops, float64(i)/float64(max(n-1, 1))), cBase, fade)
+			color := mix(gradient(m.barStops(), float64(i)/float64(max(n-1, 1))), cBase, fade)
 			b.WriteString(lipgloss.NewStyle().Foreground(color).Render(strings.Repeat(string(levels[f]), 2)))
 		}
 		out[r] = b.String()
@@ -631,6 +633,8 @@ func (m Model) pageAccent() lipgloss.Color {
 		return cIris
 	case secHistory:
 		return cPine
+	case secStats:
+		return cRose
 	case secLiked:
 		return cLove
 	case secNow:
@@ -669,7 +673,12 @@ func (m Model) mainTitle() string {
 		}
 		return "Radio"
 	case secHistory:
+		if m.histRemote {
+			return fmt.Sprintf("History · every device · %d · %s", n, remoteIcon)
+		}
 		return "Recently played"
+	case secStats:
+		return "Your listening"
 	case secLiked:
 		if m.opt.Account != nil {
 			return fmt.Sprintf("Liked Songs · %d · %s", n, remoteIcon)
@@ -680,6 +689,9 @@ func (m Model) mainTitle() string {
 	}
 	if p := m.playlist(); p >= 0 {
 		pl := m.pls[p]
+		if m.suggesting() {
+			return fmt.Sprintf("Suggested for %s · %d", pl.Name, n)
+		}
 		where := ""
 		if pl.Remote {
 			where = " · " + remoteIcon
@@ -701,6 +713,8 @@ func (m Model) renderMain(w, h int) string {
 		lines = m.renderLyrics(inner, rows)
 	case m.section == secSearch && m.opened == nil:
 		lines = m.renderResults(inner)
+	case m.section == secStats:
+		lines = m.renderStats(inner, rows)
 	default:
 		lines = m.renderTable(inner)
 	}

@@ -116,6 +116,8 @@ func searchItem(item any) (Track, bool) {
 	if t.ID == "" {
 		t.ID = str(get(item, "playlistItemData", "videoId"))
 	}
+	t.Official = officialType(str(get(titleRuns[0], "navigationEndpoint", "watchEndpoint",
+		"watchEndpointMusicSupportedConfigs", "watchEndpointMusicConfig", "musicVideoType")))
 	byline(&t, list(get(cols[1], "musicResponsiveListItemFlexColumnRenderer", "text", "runs")))
 	return t, len(t.ID) == 11 && t.Title != ""
 }
@@ -148,7 +150,7 @@ func byline(t *Track, runs []any) {
 		default:
 			if d := parseClock(text); d > 0 {
 				t.Duration = d
-			} else if s := strings.TrimSpace(text); s != "" && s != "•" && s != "&" && s != "," {
+			} else if s := strings.TrimSpace(text); s != "" && s != "•" && s != "&" && s != "," && !kindLabels[s] {
 				plain = append(plain, s)
 			}
 		}
@@ -158,6 +160,10 @@ func byline(t *Track, runs []any) {
 	}
 	t.Artist = strings.Join(artists, ", ")
 }
+
+// kindLabels are the words YouTube puts before a result's details.
+var kindLabels = map[string]bool{"Song": true, "Video": true, "Single": true, "EP": true, "Album": true,
+	"Playlist": true, "Artist": true}
 
 var clockRe = regexp.MustCompile(`^\d+(:\d{2}){1,2}$`)
 

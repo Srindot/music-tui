@@ -139,14 +139,14 @@ func (m *Model) gotLiked(msg likedMsg) {
 }
 
 // likeTarget is the song f acts on: the one under the cursor, or the one
-// playing when there's no list (Now Playing, lyrics).
+// playing only when there's no list (Now Playing, lyrics).
 func (m Model) likeTarget() (yt.Track, bool) {
-	if !m.homeShown() && !m.lyrics && m.focus == focusMain {
-		if t, ok := m.selected(); ok {
-			return t, true
-		}
+	if m.homeShown() || m.lyrics {
+		return m.current()
 	}
-	return m.current()
+	// on a list the cursor decides, never the song playing: if it rests on
+	// something that isn't a song (an artist, a heading), nothing is liked
+	return m.selected()
 }
 
 // toggleLike likes t, or takes the like back.

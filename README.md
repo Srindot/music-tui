@@ -10,12 +10,13 @@
 
 ## Features
 
-- **Search as you type**: songs, artists, albums, videos and playlists at once, in sections, in about half a second (`tab` narrows it to one kind)
+- **Search as you type**: opens with the box ready (no `/` needed). The best match leads, then songs (official and popular ones first, covers and remixes last), artists, albums, videos and playlists, each with its picture; artists are round (`tab` narrows it to one kind)
 - **spotify-tui layout**: a sidebar with your playlists, a large Now Playing with the album cover, and Up Next
 - **Animated background**: [asciify's Swell](https://asciify.org/backgrounds?bg=swell), a dot grid rolling in slow waves
 - **Synced lyrics** (`L`), from [LRCLIB](https://lrclib.net)
 - **Visualiser**: solid bars in Rosé Pine colours, fading as they rise; it follows only its own sound, not your browser's
 - **Playlists on your YouTube Music account** (optional login), so they're on your phone too, in YouTube Music or Metrolist
+- **Media keys and the desktop's media widget** (MPRIS): play/pause, next, previous, seek and volume from the keyboard's media keys, headphones, GNOME / KDE or `playerctl`, with the title, artist and cover shown
 - **Liked Songs** (`f`), queue, radio (songs like this one) and autoplay
 - **vim keys** and Rosé Pine colours, over your terminal's (see-through) background
 - Songs start almost at once: their audio is found ahead of time
@@ -44,19 +45,29 @@ If songs stop playing one day, update it with `pipx upgrade yt-dlp` (or `yt-dlp 
 music-tui
 ```
 
-It opens on the search prompt: type a song, press `enter`, pick one and press `enter` again.
+It opens on an empty Now Playing; press `s` for Search and `/` to type: type a song, press `enter`, pick one and press `enter` again.
 
 | Key | What it does |
 |---|---|
-| `/` | search: results show as you type · `↑` `↓` pick · `enter` play / open · `tab` all, songs, videos, albums, artists, playlists |
+| `s` · `/` | `s` goes to the Search page (the box stays closed); `/` types a search, from anywhere: results show as you type · `↑` `↓` pick · `enter` play / open · `tab` all, songs, videos, albums, artists, playlists |
 | `j` `k` | down / up |
-| `h` `l` · `tab` | sidebar / page |
+| `h` `l` · `tab` · `backspace` | sidebar / page (backspace is `h`, and on an empty search box too) |
 | `enter` | play (the rest of the list plays after it) |
 | `space` | pause / resume |
 | `n` `p` | next / previous song |
 | `]` `[` · `}` `{` | forward / back 10 s · 1 min |
 | `+` `-` | volume |
 | `e` `A` | add the song / the whole list to the queue |
+| `v` | in a YouTube playlist: songs YouTube suggests for it (`a` adds one) |
+| `w` | volume levelling (loud and quiet songs play equally loud) |
+| `v` | in History: switch to everything the account played, Metrolist included |
+| `7` | Stats: a GitHub-style listening heatmap (Rosé Pine colours), streaks, most played songs and artists |
+| `T` | sleep timer: 15 · 30 · 60 min · after this song · off |
+| `<` `>` `\|` | playback speed down / up / normal |
+| `,` `.` | move the lyrics earlier / later for this song |
+| `X` | block a song: it is skipped everywhere (again to unblock) |
+| `P` | shuffle-play the whole list |
+| `z` `o` | shuffle on/off · repeat off → queue → song |
 | `r` | songs like this one |
 | `L` | lyrics |
 | `f` · `F` | like the song · like the one playing (Liked Songs; on your account when logged in) |
@@ -73,26 +84,30 @@ Playlists, liked songs and history are kept in `~/.local/share/music-tui/`.
 ## Your YouTube Music account (optional)
 
 Without an account, playlists are kept on this computer. To keep them on your YouTube Music
-account instead, so your phone's apps (YouTube Music, Metrolist) show them, log in once:
+account instead, so your phone's apps (YouTube Music, Metrolist) show them, sign in once:
 
 ```bash
-music-tui login vivaldi     # or firefox, chrome, chromium, brave, edge…
+music-tui login             # opens the first Chromium-based browser it finds
+music-tui login vivaldi     # or: chrome, chromium, brave, edge, opera
 ```
 
-Log in to music.youtube.com in that browser first. yt-dlp copies the browser's YouTube login
-into `~/.config/music-tui/cookies.txt` (readable only by you; only YouTube's cookies are kept).
+A browser window opens on Google's sign-in page, with a profile of its own: sign in as usual
+(2-step verification and all). The app notices, saves the session and closes the window.
+Nothing is copied out of your everyday browser. That profile is used for nothing else, so YouTube
+has no reason to end its session, and the app renews the login by itself (hidden) when it needs to.
+Playlists you made before signing in are put on your account the first time you start the app.
+
 Your playlists then show in the library with a YouTube icon, and making, adding, removing,
 reordering, renaming and deleting happen on your account. New playlists are private.
+(Firefox can't be driven this way: `music-tui login import firefox` copies its login with yt-dlp.)
 
 Likes are kept three ways, so none is lost: on the screen, in a copy on this computer
 (`liked.json`, the next session starts with it) and on YouTube. If YouTube can't be reached,
 or you aren't logged in, the like waits in `liked-pending.json` and goes up to your account
 the next time the app can reach it, so likes made before logging in end up in Metrolist too.
 
-YouTube renews browser cookies now and then, which makes the saved login stale. The app checks
-it at start and, if YouTube rejects it, reads the browser again (the one you used with
-`music-tui login`). If that fails too, you'll see "YouTube login expired" and just run
-`music-tui login BROWSER` again.
+The app checks the login at start and renews it if YouTube rejects it. If that fails too,
+you'll see "YouTube login expired": run `music-tui login` again.
 
 `music-tui logout` deletes the saved login. Logging out of YouTube in the browser ends it too.
 This uses YouTube Music's website API the way the site itself does; it isn't an official API,

@@ -38,16 +38,25 @@ func (m Model) renderTable(w int) []string {
 			secSearch:  "press / to search",
 			secQueue:   "nothing queued · a adds a song, A a whole list",
 			secRadio:   "r on a song finds songs like it",
-			secHistory: "songs you play show up here",
+			secHistory: "songs you play show up here · v shows what the account played anywhere",
 			secLiked:   "f on any song likes it",
 		}[m.section]
 		if p := m.playlist(); p >= 0 {
-			empty = "empty · s on any song adds it here"
+			empty = "empty · a on any song adds it here"
+			if m.suggesting() {
+				empty = "no suggestions yet · esc goes back"
+				if !m.pls[p].Suggests {
+					empty = "loading suggestions…"
+				}
+			}
 			if m.pls[p].Remote && !m.pls[p].Loaded {
 				empty = "loading from YouTube Music…"
 			}
 		}
 		return []string{"", sMuted.Render("  " + empty)}
+	}
+	if m.opt.Thumb != nil {
+		return m.renderCoverTable(l, w)
 	}
 	cols := columns(w)
 	gap := "  "
@@ -117,7 +126,7 @@ func (m Model) renderLyrics(w, rows int) []string {
 		return []string{"", center("no lyrics found for this song", sMuted)}
 	}
 	l := st.lyrics
-	cur := l.Current(time.Duration((m.pos + 0.3) * float64(time.Second)))
+	cur := l.Current(time.Duration(m.lyricClock() * float64(time.Second)))
 	start := m.lyrOff
 	if l.Synced {
 		start = max(cur-rows/2+1, 0) // keep the sung line in the middle
@@ -148,13 +157,13 @@ func (m Model) renderLyrics(w, rows int) []string {
 var helpKeys = [][2]string{
 	{"Move", ""},
 	{"j k", "down / up"},
-	{"h l · tab", "sidebar / page"},
+	{"h l · tab · ⌫", "sidebar / page (backspace is h)"},
 	{"gg G", "top / bottom"},
 	{"ctrl+d ctrl+u", "half a page"},
-	{"1-6", "Now Playing · Search · Liked · Queue · Radio · History"},
+	{"1-7", "Now Playing · Search · Liked · Queue · Radio · History · Stats"},
 	{"", ""},
 	{"Search", ""},
-	{"/", "search from anywhere: results show as you type"},
+	{"s · /", "the Search page · type a search (from anywhere)"},
 	{"↑ ↓ · enter", "while typing: pick a result · play it / open it"},
 	{"tab", "all, songs, videos, albums, artists, playlists"},
 	{"esc · i", "back to the results · type again"},
@@ -164,15 +173,24 @@ var helpKeys = [][2]string{
 	{"space", "pause / resume"},
 	{"n p", "next / previous"},
 	{"] [ · } {", "seek 10 s · 1 min"},
+	{"z · o", "shuffle · repeat (off / queue / song)"},
 	{"+ -", "volume"},
+	{"< > · |", "speed down / up · normal"},
+	{", .", "lyrics earlier / later (this song)"},
+	{"w", "volume levelling: songs play equally loud"},
+	{"T", "sleep timer: 15 · 30 · 60 min · after this song · off"},
+	{"X", "block the song (it's skipped) · again to unblock"},
 	{"r", "songs like this one (radio)"},
 	{"L", "lyrics"},
 	{"", ""},
 	{"Keep", ""},
 	{"f · F", "like the song · like the one playing"},
-	{"a s · S", "add the song / the whole list to a playlist"},
+	{"a · S", "add the song / the whole list to a playlist"},
 	{"e · A", "queue the song / the whole list"},
+	{"P", "shuffle-play the whole list"},
 	{"N", "new playlist"},
+	{"v", "in History: this device / everything the account played (Metrolist too)"},
+	{"v", "in a YouTube playlist: songs suggested for it (a adds one)"},
 	{"d · J K", "remove · move (queue, playlist, liked)"},
 	{"R · D", "in the sidebar: rename · delete a playlist"},
 	{"", ""},
@@ -328,8 +346,16 @@ func (m Model) keyHints() string {
 		} else {
 			keys = [][2]string{{"enter", "play"}, {"f", "like"}, {"a", "playlist"}, {"e", "queue"}, {"r", "radio"}, {"/", "search again"}}
 		}
+	case m.suggesting():
+		keys = [][2]string{{"a", "add to a playlist"}, {"enter", "play"}, {"e", "queue"}, {"f", "like"}, {"v · esc", "back to the playlist"}}
 	default:
 		keys = [][2]string{{"enter", "play"}, {"f", "like"}, {"a", "playlist"}, {"e", "queue"}, {"r", "radio"}}
+		if m.section == secHistory && m.opt.Account != nil {
+			keys = append(keys, [2]string{"v", "this device / every device"})
+		}
+		if p := m.playlist(); p >= 0 && m.pls[p].Remote {
+			keys = append(keys, [2]string{"v", "suggestions"})
+		}
 		if m.editable() || m.section == secLiked {
 			keys = append(keys, [2]string{"d", "remove"})
 		}
@@ -345,4 +371,71 @@ func (m Model) keyHints() string {
 		b.WriteString("  " + lipgloss.NewStyle().Foreground(cAccent).Render(k[0]) + " " + sMuted.Render(k[1]))
 	}
 	return b.String()
+}
+
+// renderCoverTable draws each song on two lines with its cover beside it:
+// the title (and the time) on the first, the artist and album on the second.
+func (m Model) renderCoverTable(l []yt.Track, w int) []string {
+	head := sIris.Bold(true)
+	lines := []string{cell(" #", 4, head) + cell("Song", w-4, head)}
+	playingID := ""
+	if t, ok := m.current(); ok {
+		playingID = t.ID
+	}
+	pc, pr := m.songThumb()
+	off := m.offset[m.section]
+	for i := off; i < len(l) && i < off+m.tableRows(); i++ {
+		t := l[i]
+		sel := i == m.cursor[m.section]
+		bg := lipgloss.NewStyle()
+		if sel {
+			bg = hl(bg, cOverlay)
+			if m.focus == focusMain {
+				bg = hl(bg, cSelect)
+			}
+		}
+		lead, leadStyle := fmt.Sprintf("%3d", i+1), bg.Foreground(cMuted)
+		title := bg.Foreground(cText)
+		if sel {
+			lead, title = "▌"+lead[1:], title.Bold(true)
+			if m.focus == focusMain {
+				leadStyle = bg.Foreground(cAccent).Bold(true)
+			}
+		}
+		if t.ID == playingID && (m.section != secQueue || i == m.playing) {
+			lead, leadStyle, title = "  ▶", bg.Foreground(cGold), bg.Foreground(cGold).Bold(true)
+			if m.paused {
+				lead = "  ⏸"
+			}
+		}
+		pic := emptyCover(pc, pr)
+		if txt := m.covers[thumbKey(t.Cover(), pc, pr, false)]; txt != "" {
+			pic = strings.Split(txt, "\n")
+		}
+		textW := w - 5 - pc - 1
+		dur := bg.Foreground(cMuted).Render(duration(t.Duration))
+		heart := ""
+		if m.isLiked(t.ID) {
+			heart = bg.Foreground(cLove).Render(" ♥")
+		}
+		first := title.Render(ansi.Truncate(t.Title, max(textW-lipgloss.Width(dur)-lipgloss.Width(heart)-2, 4), "…")) + heart
+		first += bg.Render(strings.Repeat(" ", max(textW-lipgloss.Width(first)-lipgloss.Width(dur), 1))) + dur
+		sub := []string{}
+		if t.Artist != "" {
+			sub = append(sub, bg.Foreground(cIris).Render(t.Artist))
+		}
+		if t.Album != "" {
+			sub = append(sub, bg.Foreground(cMuted).Render(t.Album))
+		}
+		second := ansi.Truncate(strings.Join(sub, bg.Foreground(cMuted).Render("  ·  ")), textW, "…")
+		for k, text := range []string{first, second} {
+			num := bg.Render("    ")
+			if k == 0 {
+				num = leadStyle.Render(lead + " ")
+			}
+			line := num + pic[min(k, len(pic)-1)] + bg.Render(" ") + text
+			lines = append(lines, line+bg.Render(strings.Repeat(" ", max(w-lipgloss.Width(line), 0))))
+		}
+	}
+	return lines
 }

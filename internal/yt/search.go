@@ -124,7 +124,7 @@ func (c Client) Open(ctx context.Context, item Item) ([]Track, error) {
 	case Artists:
 		return c.artist(ctx, item.BrowseID)
 	}
-	return browsePlaylist(ctx, c.music, strings.TrimPrefix(item.BrowseID, "VL"))
+	return browsePlaylist(ctx, c.music, strings.TrimPrefix(item.BrowseID, "VL"), false)
 }
 
 func (c Client) album(ctx context.Context, id string) ([]Track, error) {
@@ -168,7 +168,7 @@ func (c Client) artist(ctx context.Context, id string) ([]Track, error) {
 	for _, shelf := range find(resp, "musicShelfRenderer") {
 		for _, b := range find(get(shelf, "bottomEndpoint"), "browseId") {
 			if pl := str(b); strings.HasPrefix(pl, "VL") {
-				if tracks, err := browsePlaylist(ctx, c.music, strings.TrimPrefix(pl, "VL")); err == nil && len(tracks) > 0 {
+				if tracks, err := browsePlaylist(ctx, c.music, strings.TrimPrefix(pl, "VL"), false); err == nil && len(tracks) > 0 {
 					return tracks, nil
 				}
 			}
@@ -186,16 +186,31 @@ func (c Client) artist(ctx context.Context, id string) ([]Track, error) {
 type caller func(ctx context.Context, endpoint string, body map[string]any) (any, error)
 
 // browsePlaylist lists a playlist's songs, page after page.
-func browsePlaylist(ctx context.Context, call caller, id string) ([]Track, error) {
+// browsePlaylist lists a playlist's songs. For your own playlists (owned),
+// only rows with a playlistSetVideoId are songs in it: YouTube also sends a
+// "suggestions" section in the same page, whose rows have none, and listing
+// those would show songs you never added.
+func browsePlaylist(ctx context.Context, call caller, id string, owned bool) ([]Track, error) {
+	songs, _, err := browsePlaylistAll(ctx, call, id, owned)
+	return songs, err
+}
+
+// browsePlaylistAll also returns the suggested songs (owned playlists only),
+// each once and none that the playlist already has.
+func browsePlaylistAll(ctx context.Context, call caller, id string, owned bool) ([]Track, []Track, error) {
 	resp, err := call(ctx, "browse", map[string]any{"browseId": "VL" + id})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var tracks []Track
+	var tracks, extra []Track
 	for page := 0; page < 40; page++ {
 		for _, item := range find(resp, "musicResponsiveListItemRenderer") {
 			if t, ok := playlistItem(item); ok {
-				tracks = append(tracks, t)
+				if !owned || t.SetID != "" {
+					tracks = append(tracks, t)
+				} else {
+					extra = append(extra, t)
+				}
 			}
 		}
 		token := continuation(resp)
@@ -203,14 +218,29 @@ func browsePlaylist(ctx context.Context, call caller, id string) ([]Track, error
 			break
 		}
 		if resp, err = call(ctx, "browse", map[string]any{"continuation": token}); err != nil {
-			return tracks, err
+			return tracks, nil, err
 		}
 	}
-	return tracks, nil
+	if !owned {
+		return tracks, nil, nil
+	}
+	in := map[string]bool{}
+	for _, t := range tracks {
+		in[t.ID] = true
+	}
+	var sugg []Track
+	for _, t := range extra {
+		if !in[t.ID] {
+			in[t.ID] = true
+			sugg = append(sugg, t)
+		}
+	}
+	return tracks, sugg, nil
 }
 
 // Results is everything a search found, in sections.
 type Results struct {
+	Top                        *Top // the best match, first
 	Artists, Albums, Playlists []Item
 	Songs, Videos              []Track
 }
@@ -230,7 +260,16 @@ func (c Client) FindAll(ctx context.Context, query string) (Results, error) {
 		items  []Item
 		err    error
 	}
-	limits := map[Kind]int{Songs: 20, Videos: 6, Albums: 6, Artists: 3, Playlists: 5}
+	limits := map[Kind]int{Songs: 30, Videos: 8, Albums: 6, Artists: 4, Playlists: 5}
+	type topPart struct {
+		top   *Top
+		songs []Track
+	}
+	topc := make(chan topPart, 1)
+	go func() {
+		top, songs, _ := c.FindTop(ctx, query) // the extras are only extras
+		topc <- topPart{top, songs}
+	}()
 	parts := make(chan part, len(limits))
 	for kind, n := range limits {
 		go func() {
@@ -264,5 +303,21 @@ func (c Client) FindAll(ctx context.Context, query string) (Results, error) {
 	if failed == len(limits) {
 		return r, firstErr
 	}
+	tp := <-topc
+	r.Top = tp.top
+	artist := ""
+	if tp.top != nil && tp.top.Item != nil && tp.top.Item.Kind == Artists {
+		artist = tp.top.Item.Title
+	}
+	popular := tp.songs
+	if tp.top != nil && tp.top.Track != nil { // the best match leads the songs too
+		popular = append([]Track{*tp.top.Track}, popular...)
+	}
+	r.Songs = Rank(r.Songs, popular, query, artist)
+	if r.Top == nil && len(r.Songs) > 0 { // no usable card: the likeliest song
+		first := r.Songs[0]
+		r.Top = &Top{Track: &first}
+	}
+	r.Videos = Rank(r.Videos, nil, query, artist)
 	return r, nil
 }

@@ -18,6 +18,9 @@ type Playlist struct {
 	ID     string `json:"-"` // YouTube's id; "" while being made
 	Remote bool   `json:"-"`
 	Loaded bool   `json:"-"` // its songs have been fetched
+
+	Suggested []yt.Track `json:"-"` // YouTube's suggestions for it
+	Suggests  bool       `json:"-"` // they have been fetched
 }
 
 // Load reads the playlists in path (none if it doesn't exist yet).
