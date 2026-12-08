@@ -139,7 +139,9 @@ func (m Model) renderHome(w, h int) string {
 		body = []string{
 			center(a.Render("♫") + sMuted.Render("  ") + sIris.Render("♪") + sMuted.Render("  ") + sFoam.Render("♫")), "",
 			center(lipgloss.NewStyle().Foreground(cText).Bold(true).Render(spaced("NOTHING PLAYING"))), "",
-			center(sMuted.Render("search for a song, or open a playlist on the left")),
+			center(lipgloss.NewStyle().Foreground(cAccent).Bold(true).Render("H") + sSubtle.Render("  recommendations for you") + sMuted.Render("   ·   ") +
+				lipgloss.NewStyle().Foreground(cAccent).Bold(true).Render("s") + sSubtle.Render("  search") + sMuted.Render("   ·   ") +
+				lipgloss.NewStyle().Foreground(cAccent).Bold(true).Render("1-8") + sSubtle.Render("  pages")), "",
 			center(sMuted.Render("enter plays · space pauses · n p skip · L lyrics · ? every key")),
 		}
 	} else {

@@ -17,7 +17,7 @@ func thumbKey(url string, cols, rows int, round bool) string {
 
 // searchVisible reports whether the results list is on screen.
 func (m Model) searchVisible() bool {
-	return m.section == secSearch && m.opened == nil && !m.help && m.pick == nil && !m.lyrics
+	return m.rowsPage() && m.opened == nil && !m.help && m.pick == nil && !m.lyrics
 }
 
 // tableVisible reports whether a song table is on screen.

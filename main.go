@@ -100,6 +100,7 @@ func run() error {
 		HistoryPath:   filepath.Join(data, "history.json"),
 		BlockedPath:   filepath.Join(data, "blocked.json"),
 		PlaysPath:     filepath.Join(data, "plays.jsonl"),
+		ListsPath:     filepath.Join(data, "lists.json"),
 		PlaylistsPath: filepath.Join(data, "playlists.json"),
 		LikedPath:     filepath.Join(data, "liked.json"),
 		PendingPath:   filepath.Join(data, "liked-pending.json"),

@@ -25,7 +25,9 @@ type Account interface {
 	DeletePlaylist(ctx context.Context, id string) error
 	Like(ctx context.Context, videoID string, on bool) error
 	LikedSongs(ctx context.Context) ([]yt.Track, error)
+	SaveToLibrary(ctx context.Context, item yt.Item) error
 	History(ctx context.Context) ([]yt.Track, error)
+	Home(ctx context.Context) ([]yt.HomeShelf, error)
 }
 
 const remoteIcon = "\U000F05C3" // YouTube's logo
@@ -33,6 +35,11 @@ const remoteIcon = "\U000F05C3" // YouTube's logo
 type remoteListMsg struct {
 	list []yt.RemotePlaylist
 	err  error
+}
+
+type homeMsg struct {
+	shelves []yt.HomeShelf
+	err     error
 }
 
 type historyMsg struct {
@@ -97,6 +104,45 @@ func (m *Model) fetchRemoteTracks(id string) tea.Cmd {
 	}
 }
 
+func (m *Model) fetchHome() tea.Cmd {
+	acc := m.opt.Account
+	if acc == nil {
+		return nil
+	}
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), accountLimit)
+		defer cancel()
+		shelves, err := acc.Home(ctx)
+		return homeMsg{shelves: shelves, err: err}
+	}
+}
+
+// homeRows lays shelves out as search rows, so the page works like search results.
+func homeRows(shelves []yt.HomeShelf) []resultRow {
+	var rows []resultRow
+	for _, sh := range shelves {
+		rows = append(rows, resultRow{header: sh.Title})
+		for _, c := range sh.Cards {
+			rows = append(rows, resultRow{track: c.Track, item: c.Item})
+		}
+	}
+	return rows
+}
+
+// showHome goes to the For You page and asks for new recommendations.
+func (m Model) showHome() (tea.Model, tea.Cmd) {
+	m.section, m.focus, m.lyrics, m.help, m.pick = secHome, focusMain, false, false, nil
+	m.closePrompt()
+	m.reconcileRows()
+	if m.opt.Account == nil {
+		return m, nil
+	}
+	if len(m.rows) == 0 {
+		m.busy = "finding recommendations…"
+	}
+	return m, m.fetchHome()
+}
+
 func (m *Model) fetchHistory() tea.Cmd {
 	a := m.opt.Account
 	if a == nil {
@@ -110,19 +156,62 @@ func (m *Model) fetchHistory() tea.Cmd {
 	}
 }
 
-// toggleHistory switches History between what was played here and what the
-// account played anywhere (Metrolist on the phone, for one).
+// toggleHistory cycles History: the songs played here, the playlists and
+// albums played from, and (logged in) everything the account played anywhere
+// (Metrolist on the phone, for one).
 func (m Model) toggleHistory() (tea.Model, tea.Cmd) {
-	if m.opt.Account == nil {
-		m.setNotice("log in (music-tui login) to see your YouTube Music history")
-		return m, nil
-	}
-	m.histRemote = !m.histRemote
 	m.cursor[secHistory], m.offset[secHistory] = 0, 0
-	if m.histRemote {
-		return m, m.fetchHistory()
+	switch {
+	case !m.histLists && !m.histRemote:
+		m.histLists = true
+	case m.histLists:
+		m.histLists = false
+		if m.opt.Account != nil {
+			m.histRemote = true
+			return m, m.fetchHistory()
+		}
+	default:
+		m.histRemote = false
 	}
 	return m, nil
+}
+
+// savedMsg is the answer to adding a playlist or album to the library.
+type savedMsg struct {
+	item yt.Item
+	err  error
+}
+
+// saveToLibrary adds the playlist or album under the cursor (or open) to
+// your YouTube Music library.
+func (m Model) saveToLibrary() (tea.Model, tea.Cmd) {
+	var item *yt.Item
+	switch {
+	case m.rowsPage() && m.opened != nil:
+		item = m.opened
+	case m.rowsPage():
+		if r, ok := m.row(); ok {
+			item = r.item
+		}
+	}
+	if item == nil {
+		return m, nil
+	}
+	if m.opt.Account == nil {
+		m.setNotice("log in (music-tui login) to save to your library")
+		return m, nil
+	}
+	if item.Kind == yt.Artists {
+		m.setNotice("artists can't be saved here: open them and save a playlist")
+		return m, nil
+	}
+	it, acc := *item, m.opt.Account
+	m.setNotice("saving " + it.Title + "…")
+	return m, func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), accountLimit)
+		defer cancel()
+		return savedMsg{item: it, err: acc.SaveToLibrary(ctx, it)}
+	}
 }
 
 func (m *Model) fetchSuggestions(id string) tea.Cmd {
@@ -246,6 +335,33 @@ func (m Model) accountUpdate(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			}
 		}
+	case savedMsg:
+		if msg.err != nil {
+			m.setError("couldn't save " + msg.item.Title + ": " + msg.err.Error())
+			return m, nil
+		}
+		m.setNotice("saved " + msg.item.Title + " to your library")
+		return m, m.fetchRemoteList() // it shows in the sidebar
+	case homeMsg:
+		m.busy = ""
+		if msg.err != nil {
+			m.setError("couldn't load your recommendations: " + msg.err.Error())
+			return m, nil
+		}
+		rows := homeRows(msg.shelves)
+		if m.section != secHome { // parked: the page isn't shown now
+			m.parked.rows, m.parked.cursor, m.parked.offset, m.parked.opened = rows, 0, 0, nil
+			for m.parked.cursor < len(rows) && !rows[m.parked.cursor].selectable() {
+				m.parked.cursor++
+			}
+			return m, nil
+		}
+		m.rows, m.opened, m.search = rows, nil, nil
+		m.cursor[secSearch], m.offset[secSearch] = 0, 0
+		m.moveRow(1)
+		m.moveRow(-1)
+		tracks := m.rowTracks()
+		return m, m.prefetch(tracks[:min(2, len(tracks))]...)
 	case historyMsg:
 		if msg.err != nil {
 			m.setError("couldn't load your YouTube history: " + msg.err.Error())

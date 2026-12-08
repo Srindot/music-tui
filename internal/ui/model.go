@@ -78,6 +78,7 @@ type Options struct {
 	HistoryPath   string // "" keeps no history
 	BlockedPath   string // "" keeps no blocklist
 	PlaysPath     string // "" keeps no play log
+	ListsPath     string // "" keeps no history of playlists
 	LikedPath     string // a copy of your liked songs, for the next session; "" keeps them only while running
 	PendingPath   string // likes YouTube hasn't heard about yet
 	Notice        string // shown at the start (a login that expired, say)
@@ -88,7 +89,8 @@ type Options struct {
 
 // The fixed library entries; playlists follow them.
 const (
-	secNow = iota // the home screen: what's playing, large
+	secNow  = iota // the home screen: what's playing, large
+	secHome        // recommendations from YouTube Music
 	secSearch
 	secLiked
 	secQueue
@@ -98,8 +100,8 @@ const (
 	numFixed
 )
 
-var sectionNames = [numFixed]string{"Now Playing", "Search", "Liked Songs", "Queue", "Radio", "History", "Stats"}
-var sectionIcons = [numFixed]string{"♫", "⌕", "♥", "≡", "◉", "↺", "∿"}
+var sectionNames = [numFixed]string{"Now Playing", "For You", "Search", "Liked Songs", "Queue", "Radio", "History", "Stats"}
+var sectionIcons = [numFixed]string{"♫", "✦", "⌕", "♥", "≡", "◉", "↺", "∿"}
 
 const playlistIcon = "\U000F0CB9"
 
@@ -157,10 +159,15 @@ type Model struct {
 	playing   int // index in queue; -1 when nothing
 	queueFrom int // the section the queue was started from
 
-	remoteHist []yt.Track // the account's history, from every device
-	histRemote bool       // History shows it
-	histLoaded bool
-	suggestOf  string // the id of the playlist whose suggestions are listed
+	lists       []listPlay // playlists and albums played from
+	histLists   bool       // History shows them
+	shuffleNext bool       // shuffle-play what is being opened
+	rowsFor     int        // which page the live rows belong to
+	parked      rowsState  // the other page's rows
+	remoteHist  []yt.Track // the account's history, from every device
+	histRemote  bool       // History shows it
+	histLoaded  bool
+	suggestOf   string // the id of the playlist whose suggestions are listed
 
 	plays     []plays.Play
 	sleepOn   int       // 0 off, else the step of sleepSteps
@@ -283,6 +290,7 @@ func New(opt Options) Model {
 		urls: map[string]stream{}, inflight: map[string]bool{}, plLoading: map[string]bool{},
 	}
 	m.blocked, m.speed = loadBlocked(opt.BlockedPath), 1
+	m.lists = loadLists(opt.ListsPath)
 	if opt.PlaysPath != "" {
 		m.plays = plays.Load(opt.PlaysPath)
 	}
@@ -313,7 +321,7 @@ func New(opt Options) Model {
 func (m Model) Init() tea.Cmd {
 	cmds := []tea.Cmd{textinput.Blink, frame()}
 	if m.opt.Account != nil {
-		cmds = append(cmds, m.fetchRemoteList(), m.fetchLiked())
+		cmds = append(cmds, m.fetchRemoteList(), m.fetchLiked(), m.fetchHome())
 	}
 	return tea.Batch(cmds...)
 }
@@ -336,6 +344,7 @@ func (m Model) nextFrame() tea.Cmd {
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	next, cmd := m.update(msg)
 	nm := next.(Model)
+	nm.reconcileRows()
 	if nm.opt.OnMedia != nil {
 		nm.opt.OnMedia(nm.mediaState())
 	}
@@ -378,6 +387,10 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.rowsCur = m.cursor[secSearch]
 		m.opened, m.search = &item, msg.tracks
 		m.cursor[secSearch], m.offset[secSearch] = 0, 0
+		if m.shuffleNext {
+			m.shuffleNext = false
+			return m.playShuffled()
+		}
 		return m, m.prefetch(msg.tracks[:min(3, len(msg.tracks))]...)
 	case tea.KeyMsg:
 		if m.asking != promptNone {
@@ -415,7 +428,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.gotLiked(msg)
 	case likeSentMsg:
 		m.likeSent(msg)
-	case remoteListMsg, remoteTracksMsg, suggestedMsg, historyMsg, createdMsg, accountMsg, uploadedMsg:
+	case remoteListMsg, remoteTracksMsg, suggestedMsg, historyMsg, homeMsg, savedMsg, createdMsg, accountMsg, uploadedMsg:
 		return m.accountUpdate(msg)
 	}
 	return m, nil
@@ -438,7 +451,7 @@ func (m Model) playlist() int {
 // list is the shown section's songs.
 func (m Model) list() []yt.Track {
 	switch m.section {
-	case secSearch:
+	case secSearch, secHome:
 		if m.opened != nil {
 			return m.search
 		}
@@ -450,6 +463,9 @@ func (m Model) list() []yt.Track {
 	case secRadio:
 		return m.radio
 	case secHistory:
+		if m.histLists {
+			return m.listTracks()
+		}
 		if m.histRemote {
 			return m.remoteHist
 		}
@@ -470,14 +486,14 @@ func (m Model) editable() bool {
 }
 
 func (m Model) selected() (yt.Track, bool) {
-	if m.section == secSearch && m.opened == nil {
+	if m.rowsPage() && m.opened == nil {
 		if r, ok := m.row(); ok && r.track != nil {
 			return *r.track, true
 		}
 		return yt.Track{}, false
 	}
 	l := m.list()
-	if c := m.cursor[m.section]; c < len(l) {
+	if c := m.cursor[m.section]; c < len(l) && !isListTrack(l[c]) {
 		return l[c], true
 	}
 	return yt.Track{}, false
@@ -617,6 +633,19 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.toggleBlock()
 	case "o":
 		return m.cycleRepeat()
+	case "m": // one key: in order → shuffle → repeat the song
+		return m.cyclePlayMode()
+	case "b": // save the playlist or album to the library
+		return m.saveToLibrary()
+	case "O": // keep playing this song
+		if m.repeat == repeatOne {
+			m.repeat = repeatOff
+			m.setNotice("repeat off")
+		} else {
+			m.repeat = repeatOne
+			m.setNotice("repeating this song · O stops it")
+		}
+		return m, nil
 	case "n":
 		return m.skip(1)
 	case "p":
@@ -644,12 +673,17 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "tab":
 		m.focus = 1 - m.focus
 		return m, nil
-	case "1", "2", "3", "4", "5", "6", "7":
+	case "1", "2", "3", "4", "5", "6", "7", "8":
 		m.section, m.focus, m.lyrics = int(key[0]-'1'), focusMain, false
+		if m.section == secHome {
+			return m.showHome()
+		}
 		return m, m.ensureCovers()
 	case "s": // the Search page; / then types a search
 		m.section, m.focus, m.lyrics, m.help, m.pick = secSearch, focusMain, false, false, nil
 		return m, nil
+	case "H": // the For You page (again: new recommendations)
+		return m.showHome()
 	case "N":
 		m.adding = nil
 		return m, m.ask(promptNewPlaylist, "")
@@ -706,12 +740,18 @@ func (m Model) handleLibraryKey(key string) (tea.Model, tea.Cmd) {
 }
 
 func (m Model) handleListKey(key string) (tea.Model, tea.Cmd) {
-	if m.section == secSearch && m.opened == nil {
+	if m.rowsPage() && m.opened == nil {
 		switch key {
 		case "i":
 			return m.openSearch()
 		case "l", "right", "enter":
 			return m.activateRow()
+		case "P": // shuffle-play: the playlist under the cursor, or every song shown
+			if r, ok := m.row(); ok && r.item != nil {
+				m.shuffleNext = true
+				return m.activateRow()
+			}
+			return m.playShuffled()
 		case "j", "down", "k", "up", "G", "ctrl+d", "ctrl+u":
 			by := map[string]int{"j": 1, "down": 1, "k": -1, "up": -1, "G": 1 << 20, "ctrl+d": m.tableRows() / 2, "ctrl+u": -m.tableRows() / 2}[key]
 			m.moveRow(by)
@@ -727,7 +767,7 @@ func (m Model) handleListKey(key string) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 	}
-	if m.section == secSearch && m.opened != nil && key == "esc" {
+	if m.rowsPage() && m.opened != nil && key == "esc" {
 		m.opened, m.search = nil, nil // back to the results
 		m.cursor[secSearch] = m.rowsCur
 		return m, nil
@@ -780,7 +820,7 @@ func (m Model) handleListKey(key string) (tea.Model, tea.Cmd) {
 	case "P":
 		return m.playShuffled()
 	case "A":
-		if l := m.list(); m.section != secQueue && len(l) > 0 {
+		if l := m.list(); m.section != secQueue && len(l) > 0 && !(m.section == secHistory && m.histLists) {
 			m.queue = append(m.queue, l...)
 			m.setNotice(fmt.Sprintf("added %d songs to the queue", len(l)))
 		}
@@ -793,7 +833,7 @@ func (m Model) handleListKey(key string) (tea.Model, tea.Cmd) {
 			m.pick = &picker{tracks: []yt.Track{t}, cursor: m.pickStart()}
 		}
 	case "S":
-		if l := m.list(); len(l) > 0 {
+		if l := m.list(); len(l) > 0 && !(m.section == secHistory && m.histLists) {
 			m.pick = &picker{tracks: slices.Clone(l), cursor: m.pickStart()}
 		}
 	case "d", "x":
@@ -900,12 +940,16 @@ func (m *Model) move(by int) {
 // playSelected plays the song under the cursor; from a list other than the
 // queue, that list becomes the queue, so the following songs play next.
 func (m Model) playSelected() (tea.Model, tea.Cmd) {
+	if m.section == secHistory && m.histLists {
+		return m.openListEntry()
+	}
 	l := m.list()
 	c := m.cursor[m.section]
 	if c >= len(l) {
 		return m, nil
 	}
 	if m.section != secQueue {
+		m.recordSource()
 		m.queue = slices.Clone(l)
 		if m.shuffle { // the chosen song first, then the rest in a random order
 			m.original = slices.Clone(l)
@@ -918,9 +962,10 @@ func (m Model) playSelected() (tea.Model, tea.Cmd) {
 // playShuffled plays the whole list in a random order.
 func (m Model) playShuffled() (tea.Model, tea.Cmd) {
 	l := m.list()
-	if len(l) == 0 {
+	if len(l) == 0 || (m.section == secHistory && m.histLists) {
 		return m, nil
 	}
+	m.recordSource()
 	m.queue, m.original, m.shuffle = slices.Clone(l), slices.Clone(l), true
 	i := m.shuffleQueue(rand.IntN(len(l)))
 	m.setNotice("shuffling " + fmt.Sprint(len(l)) + " songs")

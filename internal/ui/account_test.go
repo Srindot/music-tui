@@ -23,6 +23,15 @@ func (a *fakeAccount) Playlists(context.Context) ([]yt.RemotePlaylist, error) { 
 func (a *fakeAccount) PlaylistTracks(_ context.Context, id string) ([]yt.Track, error) {
 	return append([]yt.Track(nil), a.tracks[id]...), nil
 }
+func (a *fakeAccount) Home(context.Context) ([]yt.HomeShelf, error) {
+	t := tracks("hm", 2)
+	return []yt.HomeShelf{{Title: "Listen again", Cards: []yt.Card{{Track: &t[0]}, {Track: &t[1]}}},
+		{Title: "Mixed for you", Cards: []yt.Card{{Item: &yt.Item{Kind: yt.Playlists, BrowseID: "VLRDx", Title: "Mix 1"}}}}}, nil
+}
+func (a *fakeAccount) SaveToLibrary(_ context.Context, item yt.Item) error {
+	a.calls = append(a.calls, "save "+item.BrowseID)
+	return nil
+}
 func (a *fakeAccount) History(context.Context) ([]yt.Track, error) { return tracks("hh", 4), nil }
 func (a *fakeAccount) PlaylistSuggestions(context.Context, string) ([]yt.Track, error) {
 	return tracks("sg", 3), nil
@@ -193,17 +202,17 @@ func TestPlaylistSuggestions(t *testing.T) {
 // v in History shows what the whole account played, as Metrolist reports it.
 func TestAccountHistory(t *testing.T) {
 	m, _ := accountSetup(t)
-	m = keys(m, "esc", "6")
+	m = keys(m, "esc", "7")
 	if m.section != secHistory || len(m.list()) != 0 {
 		t.Fatalf("local history: %d", len(m.list()))
 	}
-	m = keys(m, "v")
+	m = keys(m, "v", "v") // songs → playlists → the account's songs
 	if !m.histRemote || len(m.list()) != 4 {
 		t.Fatalf("account history: %v %d", m.histRemote, len(m.list()))
 	}
 	m = keys(m, "v")
-	if m.histRemote {
-		t.Fatal("v should go back")
+	if m.histRemote || m.histLists {
+		t.Fatal("v should go back to the songs here")
 	}
 }
 
@@ -218,5 +227,84 @@ func TestRefreshSuggestions(t *testing.T) {
 	}
 	if !m.suggesting() {
 		t.Fatal("should stay in the suggestions")
+	}
+}
+
+// H shows YouTube Music's recommendations on the Search page: songs play, mixes open.
+func TestRecommendations(t *testing.T) {
+	m, _ := accountSetup(t)
+	m = keys(m, "esc", "H")
+	if m.section != secHome || m.asking == promptSearch {
+		t.Fatalf("H: section %d asking %v", m.section, m.asking)
+	}
+	var heads, songs, items int
+	for _, r := range m.rows {
+		switch {
+		case r.header != "":
+			heads++
+		case r.track != nil:
+			songs++
+		case r.item != nil:
+			items++
+		}
+	}
+	if heads != 2 || songs != 2 || items != 1 {
+		t.Fatalf("rows: %d shelves %d songs %d mixes", heads, songs, items)
+	}
+	if r, _ := m.row(); r.track == nil || m.mainTitle() != "For You · made by YouTube Music · "+remoteIcon {
+		t.Fatalf("cursor row %+v title %q", r, m.mainTitle())
+	}
+}
+
+// On For You: b saves a playlist to the library, P shuffle-plays it, and
+// the History page keeps playlists apart from songs.
+func TestForYouPlaylistActions(t *testing.T) {
+	m, acc := accountSetup(t)
+	m = keys(m, "esc", "2")
+	// the cursor starts on the first song; go down to the mix
+	for i := 0; i < 5 && func() bool { r, _ := m.row(); return r.item == nil }(); i++ {
+		m = keys(m, "j")
+	}
+	if r, _ := m.row(); r.item == nil {
+		t.Fatal("no mix on For You")
+	}
+	m = keys(m, "b")
+	if got := acc.calls[len(acc.calls)-1]; got != "save VLRDx" {
+		t.Fatalf("calls %q", acc.calls)
+	}
+	m = keys(m, "P") // opens it and shuffle-plays what is inside
+	if !m.shuffle || m.opened == nil || len(m.queue) == 0 {
+		t.Fatalf("shuffle play: shuffle %v opened %v queue %d", m.shuffle, m.opened != nil, len(m.queue))
+	}
+	if len(m.lists) != 1 || m.lists[0].Title != "Mix 1" {
+		t.Fatalf("playlist history: %+v", m.lists)
+	}
+	m = keys(m, "h", "7") // History: songs first, then playlists with v
+	if m.histLists || m.section != secHistory {
+		t.Fatalf("history: lists %v section %d", m.histLists, m.section)
+	}
+	m = keys(m, "v")
+	if !m.histLists || len(m.list()) != 1 || m.list()[0].Title != "Mix 1" {
+		t.Fatalf("playlists view: %v %+v", m.histLists, m.list())
+	}
+	if _, ok := m.selected(); ok {
+		t.Fatal("a playlist entry isn't a song to like or queue")
+	}
+}
+
+func TestPlayModeKey(t *testing.T) {
+	m, _ := setup(t, nil)
+	m = typeText(m, "x")
+	m = keys(m, "l", "m")
+	if !m.shuffle || m.repeat != repeatOff {
+		t.Fatalf("1st press: shuffle %v repeat %v", m.shuffle, m.repeat)
+	}
+	m = keys(m, "m")
+	if m.shuffle || m.repeat != repeatOne {
+		t.Fatalf("2nd press: shuffle %v repeat %v", m.shuffle, m.repeat)
+	}
+	m = keys(m, "m")
+	if m.shuffle || m.repeat != repeatOff {
+		t.Fatalf("3rd press: shuffle %v repeat %v", m.shuffle, m.repeat)
 	}
 }

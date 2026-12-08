@@ -160,10 +160,11 @@ var helpKeys = [][2]string{
 	{"h l · tab · ⌫", "sidebar / page (backspace is h)"},
 	{"gg G", "top / bottom"},
 	{"ctrl+d ctrl+u", "half a page"},
-	{"1-7", "Now Playing · Search · Liked · Queue · Radio · History · Stats"},
+	{"1-8", "Now Playing · For You · Search · Liked · Queue · Radio · History · Stats"},
 	{"", ""},
 	{"Search", ""},
 	{"s · /", "the Search page · type a search (from anywhere)"},
+	{"H", "the For You page (again: new recommendations)"},
 	{"↑ ↓ · enter", "while typing: pick a result · play it / open it"},
 	{"tab", "all, songs, videos, albums, artists, playlists"},
 	{"esc · i", "back to the results · type again"},
@@ -173,7 +174,9 @@ var helpKeys = [][2]string{
 	{"space", "pause / resume"},
 	{"n p", "next / previous"},
 	{"] [ · } {", "seek 10 s · 1 min"},
-	{"z · o", "shuffle · repeat (off / queue / song)"},
+	{"m", "play mode: in order · shuffle · repeat this song"},
+	{"z · o · O", "shuffle · repeat (off / queue / song) · repeat this song"},
+	{"P · b", "shuffle-play a playlist or the list · save a playlist / album to your library"},
 	{"+ -", "volume"},
 	{"< > · |", "speed down / up · normal"},
 	{", .", "lyrics earlier / later (this song)"},
@@ -189,7 +192,7 @@ var helpKeys = [][2]string{
 	{"e · A", "queue the song / the whole list"},
 	{"P", "shuffle-play the whole list"},
 	{"N", "new playlist"},
-	{"v", "in History: this device / everything the account played (Metrolist too)"},
+	{"v", "in History: songs · playlists and albums · everything the account played"},
 	{"v · R", "in a YouTube playlist: songs suggested for it (a adds one) · get new ones"},
 	{"d · J K", "remove · move (queue, playlist, liked)"},
 	{"R · D", "in the sidebar: rename · delete a playlist"},
@@ -333,25 +336,25 @@ func (m Model) keyHints() string {
 	case m.lyrics:
 		keys = [][2]string{{"space", "pause"}, {"n p", "skip"}, {"f", "like"}, {"L", "back"}}
 	case m.focus == focusLibrary:
-		keys = [][2]string{{"j k", "move"}, {"enter", "open"}, {"N", "new playlist"}}
+		keys = [][2]string{{"j k", "move"}, {"enter", "open"}, {"H", "for you"}, {"N", "new playlist"}}
 		if m.playlist() >= 0 {
 			keys = append(keys, [2]string{"R", "rename"}, [2]string{"D", "delete"})
 		}
 		keys = append(keys, [2]string{"/", "search"})
 	case m.homeShown():
 		keys = [][2]string{{"space", "pause"}, {"n p", "skip"}, {"f", "like"}, {"a", "add to playlist"}, {"L", "lyrics"}, {"/", "search"}}
-	case m.section == secSearch && m.opened == nil:
+	case m.rowsPage() && m.opened == nil:
 		if r, ok := m.row(); ok && r.item != nil {
-			keys = [][2]string{{"enter", "open"}, {"/", "search again"}}
+			keys = [][2]string{{"enter", "open"}, {"P", "shuffle play"}, {"b", "save to library"}, {"/", "search"}}
 		} else {
-			keys = [][2]string{{"enter", "play"}, {"f", "like"}, {"a", "playlist"}, {"e", "queue"}, {"r", "radio"}, {"/", "search again"}}
+			keys = [][2]string{{"enter", "play"}, {"f", "like"}, {"a", "playlist"}, {"e", "queue"}, {"P", "shuffle all"}, {"/", "search"}}
 		}
 	case m.suggesting():
 		keys = [][2]string{{"a", "add to a playlist"}, {"enter", "play"}, {"e", "queue"}, {"f", "like"}, {"R", "refresh"}, {"v · esc", "back to the playlist"}}
 	default:
 		keys = [][2]string{{"enter", "play"}, {"f", "like"}, {"a", "playlist"}, {"e", "queue"}, {"r", "radio"}}
 		if m.section == secHistory && m.opt.Account != nil {
-			keys = append(keys, [2]string{"v", "this device / every device"})
+			keys = append(keys, [2]string{"v", "songs / playlists / account"})
 		}
 		if p := m.playlist(); p >= 0 && m.pls[p].Remote {
 			keys = append(keys, [2]string{"v", "suggestions"})
@@ -362,7 +365,7 @@ func (m Model) keyHints() string {
 		if m.editable() {
 			keys = append(keys, [2]string{"J K", "move"})
 		}
-		if m.section == secSearch {
+		if m.rowsPage() {
 			keys = append(keys, [2]string{"esc", "back"})
 		}
 	}

@@ -16,6 +16,37 @@ import (
 // song (LX Music, Metrolist) and a blocklist of songs to skip (LX Music's
 // dislike list, pear-desktop's skip-disliked-songs).
 
+// cyclePlayMode is the one key for how songs go on: in order, shuffled, or
+// the same song again.
+func (m Model) cyclePlayMode() (tea.Model, tea.Cmd) {
+	switch {
+	case m.repeat == repeatOne: // → in order
+		m.repeat = repeatOff
+		m.setNotice("play mode: in order")
+		if m.shuffle {
+			return m.toggleShuffle()
+		}
+		return m, nil
+	case m.shuffle: // → repeat the song
+		m.repeat = repeatOne
+		m.setNotice("play mode: repeat this song")
+		return m.toggleShuffleQuiet()
+	}
+	m.repeat = repeatOff // in order → shuffle
+	next, cmd := m.toggleShuffle()
+	nm := next.(Model)
+	nm.setNotice("play mode: shuffle")
+	return nm, cmd
+}
+
+// toggleShuffleQuiet turns shuffle off, keeping the notice already set.
+func (m Model) toggleShuffleQuiet() (tea.Model, tea.Cmd) {
+	next, cmd := m.toggleShuffle()
+	nm := next.(Model)
+	nm.setNotice("play mode: repeat this song")
+	return nm, cmd
+}
+
 // ---------- sleep timer ----------
 
 // sleepSteps are what T cycles through: minutes, and 0 for "after this song".

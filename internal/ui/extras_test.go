@@ -88,7 +88,7 @@ func TestStatsPage(t *testing.T) {
 	if len(m.plays) != 2 {
 		t.Fatalf("plays %d", len(m.plays))
 	}
-	m = keys(m, "7")
+	m = keys(m, "8")
 	if m.section != secStats {
 		t.Fatalf("section %d", m.section)
 	}
@@ -107,8 +107,8 @@ func TestSongTablesShowCovers(t *testing.T) {
 		return strings.TrimSuffix(strings.Repeat(strings.Repeat("@", cols)+"\n", rows), "\n"), nil
 	}
 	m = typeText(m, "x")
-	m = keys(m, "l", "h", "3") // Liked Songs is empty: use the queue instead
-	m = keys(m, "4")
+	m = keys(m, "l", "h", "4") // Liked Songs is empty: use the queue instead
+	m = keys(m, "5")
 	if len(m.list()) == 0 {
 		t.Fatal("no songs in the queue")
 	}
@@ -141,5 +141,41 @@ func TestSearchPageDoesNotStealFocus(t *testing.T) {
 	m = keys(m, "/")
 	if m.asking != promptSearch {
 		t.Fatal("/ should open the search box")
+	}
+}
+
+func TestRepeatThisSongKey(t *testing.T) {
+	m, pl := setup(t, nil)
+	m = typeText(m, "x")
+	m = keys(m, "l", "O")
+	if m.repeat != repeatOne {
+		t.Fatal("O should repeat the song")
+	}
+	n, cur := len(pl.played), m.playing
+	m = step(m, player.Event{Kind: player.Ended})
+	if m.playing != cur || len(pl.played) != n+1 {
+		t.Fatal("the song should play again")
+	}
+	if m = keys(m, "O"); m.repeat != repeatOff {
+		t.Fatal("O again should stop it")
+	}
+}
+
+// For You is a page of its own: Search keeps its results while it's shown.
+func TestForYouKeepsSearchApart(t *testing.T) {
+	m, _ := accountSetup(t)
+	m = typeText(m, "x") // not logged in the helper's search: results appear
+	m = keys(m, "esc")
+	found := len(m.rows)
+	if found == 0 {
+		t.Fatal("no search results")
+	}
+	m = keys(m, "2")
+	if m.section != secHome || len(m.rows) == found {
+		t.Fatalf("For You shows the search rows: section %d rows %d", m.section, len(m.rows))
+	}
+	m = keys(m, "3")
+	if m.section != secSearch || len(m.rows) != found {
+		t.Fatalf("Search lost its results: %d vs %d", len(m.rows), found)
 	}
 }

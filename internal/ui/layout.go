@@ -283,7 +283,7 @@ func (m Model) panel(title string, lines []string, x, y, w, h int, accent lipglo
 var accents = []lipgloss.Color{cRose, cGold, cFoam, cIris, cLove, cPine}
 
 // menuColors give each menu entry its own colour.
-var menuColors = [numFixed]lipgloss.Color{cRose, cFoam, cLove, cGold, cIris, cPine, cRose}
+var menuColors = [numFixed]lipgloss.Color{cRose, cGold, cFoam, cLove, cGold, cIris, cPine, cRose}
 
 func greeting(hour int) string {
 	switch {
@@ -625,6 +625,8 @@ func (m Model) pageAccent() lipgloss.Color {
 		return cIris
 	}
 	switch m.section {
+	case secHome:
+		return cGold
 	case secSearch:
 		return cFoam
 	case secQueue:
@@ -657,8 +659,15 @@ func (m Model) mainTitle() string {
 	}
 	n := len(m.list())
 	switch m.section {
+	case secHome:
+		if m.opened != nil {
+			return "For You › " + m.opened.Title + fmt.Sprintf(" · %d songs", n)
+		}
+		return "For You · made by YouTube Music · " + remoteIcon
 	case secSearch:
 		switch {
+		case m.opened != nil && m.query == "":
+			return m.opened.Title + fmt.Sprintf(" · %d songs", n)
 		case m.opened != nil:
 			return "Search · " + m.query + " › " + m.opened.Title + fmt.Sprintf(" · %d songs", n)
 		case m.query != "":
@@ -673,6 +682,9 @@ func (m Model) mainTitle() string {
 		}
 		return "Radio"
 	case secHistory:
+		if m.histLists {
+			return fmt.Sprintf("History · playlists and albums · %d", n)
+		}
 		if m.histRemote {
 			return fmt.Sprintf("History · every device · %d · %s", n, remoteIcon)
 		}
@@ -711,7 +723,7 @@ func (m Model) renderMain(w, h int) string {
 		lines = m.renderPicker(inner)
 	case m.lyrics:
 		lines = m.renderLyrics(inner, rows)
-	case m.section == secSearch && m.opened == nil:
+	case m.rowsPage() && m.opened == nil:
 		lines = m.renderResults(inner)
 	case m.section == secStats:
 		lines = m.renderStats(inner, rows)

@@ -98,7 +98,7 @@ func run(m Model, cmd tea.Cmd) Model {
 	}
 	switch out := cmd().(type) {
 	case searchMsg, radioMsg, resolvedMsg, coverMsg, lyricsMsg, hoverMsg, searchTick, openedMsg,
-		remoteListMsg, remoteTracksMsg, suggestedMsg, historyMsg, createdMsg, accountMsg, likedMsg, likeSentMsg, uploadedMsg:
+		remoteListMsg, remoteTracksMsg, suggestedMsg, historyMsg, homeMsg, savedMsg, createdMsg, accountMsg, likedMsg, likeSentMsg, uploadedMsg:
 		return step(m, out)
 	case tea.BatchMsg:
 		for _, c := range out {
@@ -182,7 +182,7 @@ func TestPlaysFromFoundAddress(t *testing.T) {
 func TestQueueEditing(t *testing.T) {
 	m, _ := setup(t, nil)
 	m = typeText(m, "x")
-	m = keys(m, "e", "j", "e", "j", "e", "4")
+	m = keys(m, "e", "j", "e", "j", "e", "5")
 	if m.section != secQueue || len(m.queue) != 3 {
 		t.Fatalf("section %d queue %d", m.section, len(m.queue))
 	}
@@ -376,7 +376,7 @@ func TestLikes(t *testing.T) {
 	if len(m.liked) != 1 {
 		t.Fatalf("after unliking: %d", len(m.liked))
 	}
-	m = keys(m, "3") // Liked Songs
+	m = keys(m, "4") // Liked Songs
 	if m.section != secLiked || len(m.list()) != 1 {
 		t.Fatalf("section %d list %d", m.section, len(m.list()))
 	}

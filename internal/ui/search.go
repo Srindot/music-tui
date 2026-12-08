@@ -260,6 +260,18 @@ func (m Model) gotResults(msg searchMsg) (tea.Model, tea.Cmd) {
 	return m, m.prefetch(tracks[:min(2, len(tracks))]...)
 }
 
+// openItem lists the songs of an album, artist or playlist.
+func (m *Model) openItem(item yt.Item) tea.Cmd {
+	m.busy = "opening " + item.Title + "…"
+	f := m.opt.Finder
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+		defer cancel()
+		tracks, err := f.Open(ctx, item)
+		return openedMsg{item: item, tracks: tracks, err: err}
+	}
+}
+
 // activateRow plays the song under the cursor (the other songs and videos
 // found follow it) or opens the album, artist or playlist.
 func (m Model) activateRow() (tea.Model, tea.Cmd) {
@@ -268,15 +280,7 @@ func (m Model) activateRow() (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	if r.item != nil {
-		item := *r.item
-		m.busy = "opening " + item.Title + "…"
-		f := m.opt.Finder
-		return m, func() tea.Msg {
-			ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
-			defer cancel()
-			tracks, err := f.Open(ctx, item)
-			return openedMsg{item: item, tracks: tracks, err: err}
-		}
+		return m, m.openItem(*r.item)
 	}
 	if r.track == nil {
 		return m, nil
@@ -514,6 +518,16 @@ func (m Model) resultLines(i, w int, playingID string) []string {
 // renderResults draws the search page: the box, then the results.
 func (m Model) renderResults(w int) []string {
 	lines := []string{m.searchBox(w), ""}
+	if m.section == secHome {
+		lines[0] = lipgloss.NewStyle().Foreground(cGold).Bold(true).Render(" ✦ ") + sSubtle.Render("picked for you from your listening · H for new ones")
+		if len(m.rows) == 0 {
+			hint := "finding recommendations…"
+			if m.opt.Account == nil {
+				hint = "log in to see them: run  music-tui login"
+			}
+			return append(lines, sMuted.Render(" "+hint))
+		}
+	}
 	if len(m.rows) == 0 {
 		hint := "press / to type a song, an artist, an album… results show as you type"
 		if m.asking == promptSearch {

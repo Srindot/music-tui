@@ -49,6 +49,7 @@ It opens on an empty Now Playing; press `s` for Search and `/` to type: type a s
 
 | Key | What it does |
 |---|---|
+| `H` | recommendations from YouTube Music, made for you (again for new ones) |
 | `s` · `/` | `s` goes to the Search page (the box stays closed); `/` types a search, from anywhere: results show as you type · `↑` `↓` pick · `enter` play / open · `tab` all, songs, videos, albums, artists, playlists |
 | `j` `k` | down / up |
 | `h` `l` · `tab` · `backspace` | sidebar / page (backspace is `h`, and on an empty search box too) |
@@ -60,14 +61,16 @@ It opens on an empty Now Playing; press `s` for Search and `/` to type: type a s
 | `e` `A` | add the song / the whole list to the queue |
 | `v` `R` | in a YouTube playlist: songs YouTube suggests for it (`a` adds one) · `R` gets new ones |
 | `w` | volume levelling (loud and quiet songs play equally loud) |
-| `v` | in History: switch to everything the account played, Metrolist included |
-| `7` | Stats: a GitHub-style listening heatmap (Rosé Pine colours), streaks, most played songs and artists |
+| `v` | in History: songs here → playlists and albums played from → everything the account played (Metrolist included) |
+| `8` | Stats: a GitHub-style listening heatmap (Rosé Pine colours), streaks, most played songs and artists |
 | `T` | sleep timer: 15 · 30 · 60 min · after this song · off |
 | `<` `>` `\|` | playback speed down / up / normal |
 | `,` `.` | move the lyrics earlier / later for this song |
 | `X` | block a song: it is skipped everywhere (again to unblock) |
 | `P` | shuffle-play the whole list |
-| `z` `o` | shuffle on/off · repeat off → queue → song |
+| `m` | one key for the play mode: in order → shuffle → repeat this song |
+| `P` `b` | shuffle-play a playlist (or the whole list) · `b` saves a playlist or album to your library |
+| `z` `o` `O` | shuffle on/off · repeat off → queue → song · `O` repeats the playing song |
 | `r` | songs like this one |
 | `L` | lyrics |
 | `f` · `F` | like the song · like the one playing (Liked Songs; on your account when logged in) |

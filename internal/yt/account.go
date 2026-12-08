@@ -137,6 +137,34 @@ func (a *Account) History(ctx context.Context) ([]Track, error) {
 	return out, nil
 }
 
+// SaveToLibrary adds a playlist or an album to your library (it shows in
+// YouTube Music and Metrolist). Artists aren't supported.
+func (a *Account) SaveToLibrary(ctx context.Context, item Item) error {
+	id := ""
+	switch item.Kind {
+	case Playlists:
+		id = strings.TrimPrefix(item.BrowseID, "VL")
+	case Albums: // an album is a playlist underneath: OLAK5uy…
+		resp, err := a.call(ctx, "browse", map[string]any{"browseId": item.BrowseID})
+		if err != nil {
+			return err
+		}
+		for _, v := range find(resp, "playlistId") {
+			if s := str(v); strings.HasPrefix(s, "OLAK5uy") {
+				id = s
+				break
+			}
+		}
+	default:
+		return errors.New("only playlists and albums can be saved")
+	}
+	if id == "" {
+		return errors.New("couldn't find the album's playlist")
+	}
+	_, err := a.call(ctx, "like/like", map[string]any{"target": map[string]any{"playlistId": id}})
+	return err
+}
+
 // PlaylistSuggestions lists the songs YouTube Music suggests for a playlist
 // of yours, as under it in the app.
 func (a *Account) PlaylistSuggestions(ctx context.Context, id string) ([]Track, error) {
